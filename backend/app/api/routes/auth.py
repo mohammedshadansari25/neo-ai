@@ -1,6 +1,8 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +15,15 @@ from app.core.security import (
     hash_refresh_token,
     verify_password,
 )
-from app.db.models import RefreshToken, User
+from app.db.models import (
+    AgentRun,
+    CapturedItem,
+    Goal,
+    Memory,
+    OpenLoop,
+    RefreshToken,
+    User,
+)
 from app.db.session import get_db
 from app.schemas.auth import (
     AuthRequest,
@@ -24,6 +34,74 @@ from app.schemas.auth import (
 
 router = APIRouter(tags=["auth"])
 REFRESH_COOKIE_NAME = "neo_refresh"
+
+
+class UserSummaryResponse(BaseModel):
+    id: uuid.UUID
+    email: str
+    created_at: datetime
+    active_memories: int
+    captured_items: int
+    open_loops: int
+    active_goals: int
+    agent_runs: int
+
+
+class ExportProfile(BaseModel):
+    id: uuid.UUID
+    email: str
+    created_at: datetime
+
+
+class ExportMemory(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    memory_type: str
+    content: str
+    valid_from: datetime
+    confidence: float
+    metadata_json: dict[str, object]
+    created_at: datetime
+
+
+class ExportGoal(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+    description: str | None
+    target_date: datetime | None
+    status: str
+    progress_pct: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ExportOpenLoop(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    goal_id: uuid.UUID | None
+    source_item_id: uuid.UUID | None
+    title: str
+    description: str | None
+    loop_type: str
+    status: str
+    priority_score: float
+    due_at: datetime | None
+    completed_at: datetime | None
+    proposed_tool_payload: dict[str, object] | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserExportResponse(BaseModel):
+    profile: ExportProfile
+    exported_at: datetime
+    memories: list[ExportMemory]
+    goals: list[ExportGoal]
+    open_loops: list[ExportOpenLoop]
 
 
 def _set_refresh_cookie(response: Response, raw_token: str) -> None:
@@ -163,4 +241,89 @@ async def me(current_user: User = Depends(get_current_user)) -> UserProfileRespo
         id=current_user.id,
         email=current_user.email,
         profile_summary=current_user.profile_summary,
+    )
+
+
+@router.get("/api/auth/me/summary", response_model=UserSummaryResponse)
+async def me_summary(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserSummaryResponse:
+    active_memories = await db.scalar(
+        select(func.count(Memory.id)).where(
+            Memory.user_id == current_user.id,
+            Memory.superseded_by.is_(None),
+            Memory.deleted_at.is_(None),
+        )
+    )
+    captured_items = await db.scalar(
+        select(func.count(CapturedItem.id)).where(
+            CapturedItem.user_id == current_user.id
+        )
+    )
+    open_loops = await db.scalar(
+        select(func.count(OpenLoop.id)).where(OpenLoop.user_id == current_user.id)
+    )
+    active_goals = await db.scalar(
+        select(func.count(Goal.id)).where(
+            Goal.user_id == current_user.id,
+            Goal.status == "active",
+        )
+    )
+    agent_runs = await db.scalar(
+        select(func.count(AgentRun.id)).where(AgentRun.user_id == current_user.id)
+    )
+    return UserSummaryResponse(
+        id=current_user.id,
+        email=current_user.email,
+        created_at=current_user.created_at,
+        active_memories=int(active_memories or 0),
+        captured_items=int(captured_items or 0),
+        open_loops=int(open_loops or 0),
+        active_goals=int(active_goals or 0),
+        agent_runs=int(agent_runs or 0),
+    )
+
+
+@router.get("/api/auth/me/export", response_model=UserExportResponse)
+async def me_export(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserExportResponse:
+    memories = (
+        await db.execute(
+            select(Memory)
+            .where(
+                Memory.user_id == current_user.id,
+                Memory.superseded_by.is_(None),
+                Memory.deleted_at.is_(None),
+            )
+            .order_by(Memory.created_at)
+        )
+    ).scalars().all()
+    goals = (
+        await db.execute(
+            select(Goal)
+            .where(Goal.user_id == current_user.id)
+            .order_by(Goal.created_at, Goal.title)
+        )
+    ).scalars().all()
+    open_loops = (
+        await db.execute(
+            select(OpenLoop)
+            .where(OpenLoop.user_id == current_user.id)
+            .order_by(OpenLoop.created_at)
+        )
+    ).scalars().all()
+
+    return UserExportResponse(
+        profile=ExportProfile(
+            id=current_user.id,
+            email=current_user.email,
+            created_at=current_user.created_at,
+        ),
+        exported_at=datetime.now(UTC),
+        memories=[ExportMemory.model_validate(memory) for memory in memories],
+        goals=[ExportGoal.model_validate(goal) for goal in goals],
+        open_loops=[ExportOpenLoop.model_validate(loop) for loop in open_loops],
     )
