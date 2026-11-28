@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
-import threading
 import time
 import uuid
+from asyncio import AbstractEventLoop
+from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -25,35 +26,61 @@ _logger = logging.getLogger("app.request")
 
 
 class LoopLocalRedis:
-    def __init__(self, redis_url: str) -> None:
-        self.redis_url = redis_url
-        self._clients: dict[asyncio.AbstractEventLoop, Redis] = {}
-        self._lock = threading.Lock()
+    def __init__(self, url: str, **kwargs: Any) -> None:
+        self.url = url
+        self.kwargs = kwargs
+        self._clients: dict[int, tuple[AbstractEventLoop, Redis]] = {}
 
-    def get_client(self) -> Redis:
-        loop = asyncio.get_running_loop()
-        with self._lock:
-            for old_loop in tuple(self._clients):
-                if old_loop.is_closed():
-                    self._clients.pop(old_loop, None)
-
-            client = self._clients.get(loop)
-            if client is None:
-                client = Redis.from_url(
-                    self.redis_url,
-                    decode_responses=True,
-                    socket_connect_timeout=2,
-                    socket_timeout=2,
-                )
-                self._clients[loop] = client
-            return client
-
-    async def aclose_current_loop(self) -> None:
-        loop = asyncio.get_running_loop()
-        with self._lock:
-            client = self._clients.pop(loop, None)
-        if client is not None:
+    async def _close_client(self, client: Redis) -> None:
+        try:
             await client.aclose()
+        except (RedisError, RuntimeError, OSError) as exc:
+            _logger.warning(
+                json.dumps(
+                    {
+                        "event": "redis_client_cleanup_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                    separators=(",", ":"),
+                    sort_keys=True,
+                )
+            )
+
+    async def _client_for_current_loop(self) -> Redis:
+        loop = asyncio.get_running_loop()
+        loop_id = id(loop)
+
+        for key, (stored_loop, client) in tuple(self._clients.items()):
+            if stored_loop.is_closed():
+                self._clients.pop(key, None)
+                await self._close_client(client)
+
+        cached = self._clients.get(loop_id)
+        if cached is not None:
+            stored_loop, client = cached
+            if stored_loop is loop and not stored_loop.is_closed():
+                return client
+            self._clients.pop(loop_id, None)
+            await self._close_client(client)
+
+        client = Redis.from_url(self.url, **self.kwargs)
+        self._clients[loop_id] = (loop, client)
+        return client
+
+    async def eval(self, *args: Any, **kwargs: Any) -> Any:
+        client = await self._client_for_current_loop()
+        return await client.eval(*args, **kwargs)
+
+    async def ping(self) -> bool:
+        client = await self._client_for_current_loop()
+        return bool(await client.ping())
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        for key, (stored_loop, client) in tuple(self._clients.items()):
+            if stored_loop is loop or stored_loop.is_closed():
+                self._clients.pop(key, None)
+                await self._close_client(client)
 
 
 class RequestIDMiddleware:
@@ -141,7 +168,7 @@ class RedisRateLimitMiddleware:
     def __init__(
         self,
         app: ASGIApp,
-        redis_client: LoopLocalRedis,
+        redis_client: LoopLocalRedis | Redis,
         settings: Settings,
     ) -> None:
         self.app = app
@@ -161,14 +188,27 @@ class RedisRateLimitMiddleware:
         client_id = client[0] if client else "unknown"
         key = f"neo:rate-limit:v1:{client_id}"
         try:
-            redis_client = self.redis_client.get_client()
-            result = await redis_client.eval(
+            result = await self.redis_client.eval(
                 _FIXED_WINDOW_SCRIPT,
                 1,
                 key,
                 self.settings.RATE_LIMIT_WINDOW_SECONDS,
             )
         except (RedisError, RuntimeError, OSError) as exc:
+            try:
+                await self.redis_client.aclose()
+            except (RedisError, RuntimeError, OSError) as cleanup_exc:
+                _logger.warning(
+                    json.dumps(
+                        {
+                            "event": "rate_limit_cleanup_failed",
+                            "path": scope["path"],
+                            "error_type": type(cleanup_exc).__name__,
+                        },
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    )
+                )
             _logger.warning(
                 json.dumps(
                     {

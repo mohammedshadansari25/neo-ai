@@ -32,7 +32,12 @@ from app.core.middleware import (
 from app.db.session import AsyncSessionLocal
 
 settings = get_settings()
-redis_client = LoopLocalRedis(settings.REDIS_URL)
+redis_client = LoopLocalRedis(
+    settings.REDIS_URL,
+    decode_responses=True,
+    socket_connect_timeout=2,
+    socket_timeout=2,
+)
 
 
 @asynccontextmanager
@@ -40,7 +45,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
-        await app.state.redis.aclose_current_loop()
+        await app.state.redis.aclose()
 
 
 app = FastAPI(title="Neo AI V1", version="0.1.0", lifespan=lifespan)
@@ -128,13 +133,12 @@ async def health_ready(request: Request) -> dict[str, str]:
         raise HTTPException(status_code=503, detail="postgres_unavailable") from exc
 
     try:
-        redis = request.app.state.redis.get_client()
-        pong = await redis.ping()
+        pong = await request.app.state.redis.ping()
         if not pong:
             raise HTTPException(status_code=503, detail="redis_ping_failed")
     except HTTPException:
         raise
-    except (RedisError, RuntimeError, OSError) as exc:
+    except RedisError as exc:
         raise HTTPException(status_code=503, detail="redis_unavailable") from exc
 
     return {"postgres": "ok", "redis": "ok"}

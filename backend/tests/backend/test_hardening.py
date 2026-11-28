@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -12,6 +13,37 @@ from app import main
 from app.config import get_settings
 from app.core.middleware import LoopLocalRedis
 from app.main import app
+
+
+def test_loop_local_redis_recreates_client_for_each_event_loop(monkeypatch):
+    clients = []
+
+    class _StubRedis:
+        closed = False
+
+        async def ping(self):
+            return True
+
+        async def aclose(self):
+            self.closed = True
+
+    def create_client(_url, **_kwargs):
+        client = _StubRedis()
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(Redis, "from_url", staticmethod(create_client))
+    redis_client = LoopLocalRedis("redis://test")
+
+    asyncio.run(redis_client.ping())
+    asyncio.run(redis_client.ping())
+
+    assert len(clients) == 2
+    assert clients[0].closed
+    assert not clients[1].closed
+
+    asyncio.run(redis_client.aclose())
+    assert clients[1].closed
 
 
 @pytest.mark.asyncio
@@ -31,28 +63,6 @@ async def test_request_id_is_propagated_or_generated():
         generated = await client.get("/health/live")
         assert generated.status_code == 200
         uuid.UUID(generated.headers["X-Request-ID"])
-
-
-def test_redis_client_is_bound_to_its_event_loop():
-    provider = LoopLocalRedis("redis://localhost:6379/0")
-
-    async def get_client():
-        return provider.get_client()
-
-    first_loop = asyncio.new_event_loop()
-    try:
-        first_client = first_loop.run_until_complete(get_client())
-    finally:
-        first_loop.close()
-
-    second_loop = asyncio.new_event_loop()
-    try:
-        second_client = second_loop.run_until_complete(get_client())
-    finally:
-        second_loop.run_until_complete(provider.aclose_current_loop())
-        second_loop.close()
-
-    assert first_client is not second_client
 
 
 @pytest.mark.asyncio
@@ -86,13 +96,10 @@ async def test_api_rate_limit_returns_retry_after(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error",
-    [RedisError("redis unavailable"), RuntimeError("Event loop is closed")],
-)
+@pytest.mark.parametrize("error_type", [RedisError, RuntimeError, OSError])
 async def test_api_rate_limit_fails_open_when_redis_is_unavailable(
     monkeypatch,
-    error: Exception,
+    error_type,
 ):
     settings = get_settings()
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
@@ -103,13 +110,9 @@ async def test_api_rate_limit_fails_open_when_redis_is_unavailable(
             assert numkeys == 1
             assert key.startswith("neo:rate-limit:")
             assert int(window) >= 1
-            raise error
+            raise error_type("redis unavailable")
 
-    monkeypatch.setattr(
-        main.redis_client,
-        "get_client",
-        lambda: _UnavailableRedis(),
-    )
+    monkeypatch.setattr(main.redis_client, "eval", _UnavailableRedis().eval)
 
     transport = httpx.ASGITransport(
         app=app,
@@ -157,10 +160,7 @@ async def test_readiness_reports_dependency_status(monkeypatch):
         monkeypatch.setattr(main, "AsyncSessionLocal", _unavailable_session)
         postgres_down = await client.get("/health/ready")
         assert postgres_down.status_code == 503
-        assert (
-            postgres_down.json()["error"]["message"]
-            == "postgres_unavailable"
-        )
+        assert postgres_down.json()["error"]["message"] == "postgres_unavailable"
 
         monkeypatch.undo()
 
@@ -168,11 +168,7 @@ async def test_readiness_reports_dependency_status(monkeypatch):
             async def ping(self):
                 raise RedisError("redis unavailable")
 
-        monkeypatch.setattr(
-            main.redis_client,
-            "get_client",
-            lambda: _UnavailableRedis(),
-        )
+        monkeypatch.setattr(main.redis_client, "ping", _UnavailableRedis().ping)
         redis_down = await client.get("/health/ready")
         assert redis_down.status_code == 503
         assert redis_down.json()["error"]["message"] == "redis_unavailable"

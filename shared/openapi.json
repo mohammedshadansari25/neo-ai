@@ -349,6 +349,54 @@
         ]
       }
     },
+    "/api/capture/{item_id}": {
+      "get": {
+        "tags": [
+          "capture"
+        ],
+        "summary": "Get Capture Status",
+        "operationId": "get_capture_status_api_capture__item_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapturedItemResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/events/stream": {
       "get": {
         "tags": [
@@ -2481,6 +2529,17 @@
           },
           "extraction_status": {
             "$ref": "#/components/schemas/ExtractionStatusEnum"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
           },
           "celery_task_id": {
             "anyOf": [

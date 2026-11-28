@@ -10,11 +10,12 @@ from celery import Task
 from openai import OpenAI
 from PIL import Image
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db.models import Memory, MemoryLink, MemorySource
+from app.db.models import CapturedItem, Memory, MemoryLink, MemorySource
 from app.db.session import SyncSessionLocal
 from app.worker.celery_app import celery_app
 
@@ -171,15 +172,49 @@ def _consolidate_extracted_memories(
     deduplicated = 0
     conflicts = 0
 
-    existing = session.scalars(
-        select(Memory).where(
+    owned_item_id = session.scalar(
+        select(CapturedItem.id).where(
+            CapturedItem.id == item_uuid,
+            CapturedItem.user_id == user_uuid,
+        )
+    )
+    if owned_item_id is None:
+        raise ValueError("Captured item not found for user")
+
+    source_memories = session.scalars(
+        select(Memory)
+        .join(MemorySource, Memory.id == MemorySource.memory_id)
+        .where(
+            MemorySource.user_id == user_uuid,
+            MemorySource.item_id == item_uuid,
             Memory.user_id == user_uuid,
-            Memory.superseded_by.is_(None),
-            Memory.deleted_at.is_(None),
         )
     ).all()
+    source_memory_by_content = {
+        memory.content: memory for memory in source_memories
+    }
 
-    for extracted in extracted_memories:
+    existing = list(
+        session.scalars(
+            select(Memory).where(
+                Memory.user_id == user_uuid,
+                Memory.superseded_by.is_(None),
+                Memory.deleted_at.is_(None),
+            )
+        )
+    )
+
+    for chunk_index, extracted in enumerate(extracted_memories):
+        source_memory = source_memory_by_content.get(extracted.content)
+        if source_memory is not None:
+            deduplicated += 1
+            publish(
+                "memory.deduplicated",
+                memory_id=str(source_memory.id),
+                content=extracted.content[:500],
+            )
+            continue
+
         embedding = _embed_sync(extracted.content)
         duplicate = next(
             (
@@ -199,25 +234,53 @@ def _consolidate_extracted_memories(
             )
             continue
 
-        memory = Memory(
-            user_id=user_uuid,
-            memory_type=extracted.memory_type.value,
-            content=extracted.content,
-            embedding=embedding,
-            confidence=extracted.confidence,
-            metadata_json={"source_item_id": item_id},
+        memory_id = uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"neo-ai-capture-memory:{user_uuid}:{item_uuid}:{chunk_index}",
         )
-        session.add(memory)
-        session.flush()
-        session.add(
-            MemorySource(
+        inserted_memory_id = session.execute(
+            pg_insert(Memory)
+            .values(
+                id=memory_id,
+                user_id=user_uuid,
+                memory_type=extracted.memory_type.value,
+                content=extracted.content,
+                embedding=embedding,
+                confidence=extracted.confidence,
+                metadata_json={"source_item_id": item_id},
+            )
+            .on_conflict_do_nothing(index_elements=[Memory.id])
+            .returning(Memory.id)
+        ).scalar_one_or_none()
+        if inserted_memory_id is None:
+            deduplicated += 1
+            publish(
+                "memory.deduplicated",
+                memory_id=str(memory_id),
+                content=extracted.content[:500],
+            )
+            continue
+
+        memory = session.scalar(
+            select(Memory).where(
+                Memory.id == memory_id,
+                Memory.user_id == user_uuid,
+            )
+        )
+        if memory is None:
+            raise RuntimeError("Inserted memory could not be loaded")
+        session.execute(
+            pg_insert(MemorySource)
+            .values(
                 user_id=user_uuid,
                 memory_id=memory.id,
                 item_id=item_uuid,
-                chunk_index=created,
+                chunk_index=chunk_index,
                 excerpt=extracted.content[:2000],
             )
+            .on_conflict_do_nothing()
         )
+        source_memory_by_content[extracted.content] = memory
         created += 1
 
         conflict_matches = [
@@ -228,20 +291,25 @@ def _consolidate_extracted_memories(
             < settings.DEDUP_SIMILARITY_THRESHOLD
         ]
         for candidate in conflict_matches:
-            link = MemoryLink(
-                user_id=user_uuid,
-                source_memory_id=candidate.id,
-                target_memory_id=memory.id,
-                relation_type="contradicts",
-                strength=_cosine_similarity(candidate.embedding, embedding),
-            )
-            session.merge(link)
-            conflicts += 1
-            publish(
-                "memory.conflict",
-                memory_id=str(memory.id),
-                conflicting_memory_id=str(candidate.id),
-            )
+            inserted_link_id = session.execute(
+                pg_insert(MemoryLink)
+                .values(
+                    user_id=user_uuid,
+                    source_memory_id=candidate.id,
+                    target_memory_id=memory.id,
+                    relation_type="contradicts",
+                    strength=_cosine_similarity(candidate.embedding, embedding),
+                )
+                .on_conflict_do_nothing()
+                .returning(MemoryLink.id)
+            ).scalar_one_or_none()
+            if inserted_link_id is not None:
+                conflicts += 1
+                publish(
+                    "memory.conflict",
+                    memory_id=str(memory.id),
+                    conflicting_memory_id=str(candidate.id),
+                )
 
         existing.append(memory)
 
@@ -249,17 +317,28 @@ def _consolidate_extracted_memories(
     return {"created": created, "deduplicated": deduplicated, "conflicts": conflicts}
 
 
+def _parse_extraction_cache(payload: Any) -> tuple[str, list[ExtractedMemory]]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+        raise TypeError("Stored extraction payload is invalid")
+    envelope = ExtractedMemoryEnvelope.model_validate(
+        {"memories": payload.get("memories", [])}
+    )
+    return payload["text"], envelope.memories
+
+
 @celery_app.task(
     bind=True,
     name="extract_item",
     max_retries=3,
-    default_retry_delay=10,
+    default_retry_delay=5,
     acks_late=True,
     reject_on_worker_lost=True,
 )
 def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
     settings = get_settings()
     redis_url = settings.REDIS_URL
+    item_uuid = uuid.UUID(item_id)
+    user_uuid = uuid.UUID(user_id)
 
     def _publish(event_type: str, **extra: Any) -> None:
         _publish_sse_event(
@@ -268,43 +347,102 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
             {"event": event_type, "item_id": item_id, "task_id": self.request.id, **extra},
         )
 
-    _publish("capture.started")
-
-    with SyncSessionLocal() as session:
-        row = session.execute(
-            text(
-                "SELECT source_type, raw_text, raw_uri, storage_path, extraction_status "
-                "FROM captured_items WHERE id = :id AND user_id = :uid"
-            ),
-            {"id": item_id, "uid": user_id},
-        ).mappings().first()
-
-    if row is None:
-        return {"status": "not_found", "item_id": item_id}
-
-    source_type = row.source_type
     try:
         with SyncSessionLocal.begin() as session:
-            session.execute(
-                text(
-                    "UPDATE captured_items SET extraction_status = 'processing', updated_at = now() "
-                    "WHERE id = :id AND user_id = :uid"
-                ),
-                {"id": item_id, "uid": user_id},
+            item = session.scalar(
+                select(CapturedItem)
+                .where(
+                    CapturedItem.id == item_uuid,
+                    CapturedItem.user_id == user_uuid,
+                )
+                .with_for_update()
+            )
+            if item is None:
+                return {"status": "not_found", "item_id": item_id}
+            if item.extraction_status == "completed":
+                return {
+                    "status": "completed",
+                    "item_id": item_id,
+                    "memories_created": "0",
+                }
+
+            item.extraction_status = "processing"
+            item.error_message = None
+            source_type = item.source_type
+            raw_text = item.raw_text
+            raw_uri = item.raw_uri
+            storage_path = item.storage_path
+            extraction_cache = item.extracted_json
+
+        _publish("capture.started")
+
+        if extraction_cache is not None:
+            extracted_text, extracted_memories = _parse_extraction_cache(
+                extraction_cache
+            )
+        else:
+            if source_type == "text":
+                extracted_text = _extract_text_content(raw_text)
+            elif source_type == "url":
+                extracted_text = _extract_url_content(raw_uri)
+            elif source_type == "pdf":
+                if not storage_path:
+                    raise ValueError("Captured PDF has no storage path")
+                extracted_text = _extract_pdf_content(
+                    storage_path,
+                    settings.MAX_PDF_PAGES,
+                )
+            elif source_type == "image":
+                if not storage_path:
+                    raise ValueError("Captured image has no storage path")
+                extracted_text = _extract_image_content(storage_path)
+            else:
+                raise ValueError(f"Unsupported capture source type: {source_type}")
+
+            extracted_memories = _extract_structured_memories(extracted_text)
+            proposed_cache: dict[str, Any] = {
+                "text": extracted_text,
+                "memories": [
+                    memory.model_dump(mode="json") for memory in extracted_memories
+                ],
+            }
+            with SyncSessionLocal.begin() as session:
+                item = session.scalar(
+                    select(CapturedItem)
+                    .where(
+                        CapturedItem.id == item_uuid,
+                        CapturedItem.user_id == user_uuid,
+                    )
+                    .with_for_update()
+                )
+                if item is None:
+                    return {"status": "not_found", "item_id": item_id}
+                if item.extracted_json is None:
+                    item.extracted_json = proposed_cache
+                extraction_cache = item.extracted_json
+
+            extracted_text, extracted_memories = _parse_extraction_cache(
+                extraction_cache
             )
 
-        extracted_text: str = ""
-        if source_type == "text":
-            extracted_text = _extract_text_content(row.raw_text)
-        elif source_type == "url":
-            extracted_text = _extract_url_content(row.raw_uri)
-        elif source_type == "pdf":
-            extracted_text = _extract_pdf_content(row.storage_path, settings.MAX_PDF_PAGES)
-        elif source_type == "image":
-            extracted_text = _extract_image_content(row.storage_path)
-
-        extracted_memories = _extract_structured_memories(extracted_text)
         with SyncSessionLocal.begin() as session:
+            item = session.scalar(
+                select(CapturedItem)
+                .where(
+                    CapturedItem.id == item_uuid,
+                    CapturedItem.user_id == user_uuid,
+                )
+                .with_for_update()
+            )
+            if item is None:
+                return {"status": "not_found", "item_id": item_id}
+            if item.extraction_status == "completed":
+                return {
+                    "status": "completed",
+                    "item_id": item_id,
+                    "memories_created": "0",
+                }
+
             consolidation = _consolidate_extracted_memories(
                 session,
                 item_id,
@@ -312,14 +450,9 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
                 extracted_memories,
                 _publish,
             )
-            session.execute(
-                text(
-                    "UPDATE captured_items "
-                    "SET extraction_status = 'completed', raw_text = :txt, updated_at = now() "
-                    "WHERE id = :id AND user_id = :uid"
-                ),
-                {"id": item_id, "uid": user_id, "txt": extracted_text},
-            )
+            item.extraction_status = "completed"
+            item.raw_text = extracted_text
+            item.error_message = None
 
         _publish(
             "capture.done",
@@ -333,16 +466,29 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
             "memories_created": str(consolidation["created"]),
         }
 
-    except Exception as exc:  # noqa: BLE001
-        # Record failure, publish SSE, then retry (Celery max_retries=3)
+    except Exception as exc:
+        retry_count = int(getattr(self.request, "retries", 0))
+        max_retries = int(self.max_retries if self.max_retries is not None else 3)
+        retries_exhausted = retry_count >= max_retries
+        error_message = f"{type(exc).__name__}: {exc}"[:1000]
         with SyncSessionLocal.begin() as session:
-            session.execute(
-                text(
-                    "UPDATE captured_items "
-                    "SET extraction_status = 'failed', error_message = :err, updated_at = now() "
-                    "WHERE id = :id AND user_id = :uid"
-                ),
-                {"id": item_id, "uid": user_id, "err": str(exc)[:1000]},
+            item = session.scalar(
+                select(CapturedItem)
+                .where(
+                    CapturedItem.id == item_uuid,
+                    CapturedItem.user_id == user_uuid,
+                )
+                .with_for_update()
             )
-        _publish("capture.failed", error=str(exc)[:200])
-        raise self.retry(exc=exc)
+            if item is not None and item.extraction_status != "completed":
+                item.extraction_status = (
+                    "failed" if retries_exhausted else "queued"
+                )
+                item.error_message = error_message
+
+        if retries_exhausted:
+            _publish("capture.failed", error=error_message[:200])
+            raise
+
+        countdown = min(5 * (2**retry_count), 60)
+        raise self.retry(exc=exc, countdown=countdown)
