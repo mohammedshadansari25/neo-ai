@@ -1,9 +1,10 @@
 ﻿import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse, urlunparse
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +39,10 @@ class Settings(BaseSettings):
 
     REDIS_URL: str = "redis://redis:6379/0"
     CELERY_BROKER_URL: str = ""
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_REQUESTS: int = Field(default=600, ge=1)
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
     JWT_SECRET_KEY: str = "dev_only_secret_key_change_in_production_32chars_min"
     JWT_ALGORITHM: str = "HS256"

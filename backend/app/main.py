@@ -1,6 +1,8 @@
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from enum import Enum
 from typing import Any, cast
 
@@ -10,7 +12,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes.agent import router as agent_router
 from app.api.routes.auth import router as auth_router
@@ -20,11 +24,27 @@ from app.api.routes.goals import router as goals_router
 from app.api.routes.memories import router as memories_router
 from app.api.routes.traces import router as traces_router
 from app.config import get_settings
-from app.db.session import async_engine
+from app.core.middleware import (
+    LoopLocalRedis,
+    RedisRateLimitMiddleware,
+    RequestIDMiddleware,
+)
+from app.db.session import AsyncSessionLocal
 
 settings = get_settings()
+redis_client = LoopLocalRedis(settings.REDIS_URL)
 
-app = FastAPI(title="Neo AI V1", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    try:
+        yield
+    finally:
+        await app.state.redis.aclose_current_loop()
+
+
+app = FastAPI(title="Neo AI V1", version="0.1.0", lifespan=lifespan)
+app.state.redis = redis_client
 app.include_router(auth_router)
 app.include_router(capture_router)
 app.include_router(events_router)
@@ -34,12 +54,18 @@ app.include_router(goals_router)
 app.include_router(traces_router)
 
 app.add_middleware(
+    RedisRateLimitMiddleware,
+    redis_client=redis_client,
+    settings=settings,
+)
+app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestIDMiddleware)
 
 
 class ErrorDetail(BaseModel):
@@ -55,7 +81,9 @@ class ErrorEnvelope(BaseModel):
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+    request_id = getattr(request.state, "request_id", None) or request.headers.get(
+        "X-Request-ID", str(uuid.uuid4())
+    )
     errors = exc.errors() if isinstance(exc, RequestValidationError) else []
     payload = ErrorEnvelope(
         error=ErrorDetail(
@@ -70,7 +98,9 @@ async def validation_exception_handler(request: Request, exc: Exception) -> JSON
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+    request_id = getattr(request.state, "request_id", None) or request.headers.get(
+        "X-Request-ID", str(uuid.uuid4())
+    )
     status_code = exc.status_code if isinstance(exc, HTTPException) else 500
     detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
     payload = ErrorEnvelope(
@@ -90,24 +120,22 @@ async def health_live() -> dict[str, str]:
 
 
 @app.get("/health/ready")
-async def health_ready() -> dict[str, str]:
+async def health_ready(request: Request) -> dict[str, str]:
     try:
-        async with async_engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"postgres_unavailable: {exc}") from exc
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="postgres_unavailable") from exc
 
-    redis_client = Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2)
     try:
-        pong = await redis_client.ping()
+        redis = request.app.state.redis.get_client()
+        pong = await redis.ping()
         if not pong:
             raise HTTPException(status_code=503, detail="redis_ping_failed")
     except HTTPException:
         raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"redis_unavailable: {exc}") from exc
-    finally:
-        await redis_client.aclose()
+    except (RedisError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="redis_unavailable") from exc
 
     return {"postgres": "ok", "redis": "ok"}
 
