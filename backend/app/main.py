@@ -16,6 +16,7 @@ from app.api.routes.agent import router as agent_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.capture import router as capture_router
 from app.api.routes.events import router as events_router
+from app.api.routes.goals import router as goals_router
 from app.api.routes.memories import router as memories_router
 from app.config import get_settings
 from app.db.session import async_engine
@@ -28,6 +29,7 @@ app.include_router(capture_router)
 app.include_router(events_router)
 app.include_router(memories_router)
 app.include_router(agent_router)
+app.include_router(goals_router)
 
 app.add_middleware(
     CORSMiddleware,
