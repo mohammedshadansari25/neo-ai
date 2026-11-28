@@ -6,10 +6,16 @@ import { AgentPage } from "./pages/AgentPage";
 import { CapturePage } from "./pages/CapturePage";
 import { LoginPage } from "./pages/LoginPage";
 import { MemoriesPage } from "./pages/MemoriesPage";
+import { TracesPage } from "./pages/TracesPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 
 function normalizeRoute(pathname: string): AppRoute {
-  if (pathname === "/memories" || pathname === "/workspace" || pathname === "/agents") {
+  if (
+    pathname === "/memories" ||
+    pathname === "/workspace" ||
+    pathname === "/agents" ||
+    pathname === "/traces"
+  ) {
     return pathname;
   }
   return "/";
@@ -56,6 +62,7 @@ function AuthenticatedApp() {
     route === "/memories" ? <MemoriesPage />
     : route === "/workspace" ? <WorkspacePage />
     : route === "/agents" ? <AgentPage />
+    : route === "/traces" ? <TracesPage />
     : <CapturePage />;
 
   return <AppShell currentRoute={route} onNavigate={navigate}>{page}</AppShell>;

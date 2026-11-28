@@ -425,6 +425,57 @@ export interface paths {
         patch: operations["update_open_loop_api_open_loops__loop_id__patch"];
         trace?: never;
     };
+    "/api/traces/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Agent Runs */
+        get: operations["list_agent_runs_api_traces_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/traces/threads/{thread_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Thread Traces */
+        get: operations["list_thread_traces_api_traces_threads__thread_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/traces/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Trace Summary */
+        get: operations["get_trace_summary_api_traces_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health/live": {
         parameters: {
             query?: never;
@@ -582,6 +633,42 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** AgentRunTraceResponse */
+        AgentRunTraceResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Workflow Name */
+            workflow_name: string;
+            /** Goal Id */
+            goal_id?: string | null;
+            /** Status */
+            status: string;
+            /** State Version */
+            state_version: number;
+            /** Current Node */
+            current_node?: string | null;
+            /** Pending Approval Payload */
+            pending_approval_payload?: {
+                [key: string]: unknown;
+            } | null;
+            /** Error Message */
+            error_message?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** AgentStartRequest */
         AgentStartRequest: {
             /** Prompt */
@@ -594,6 +681,49 @@ export interface components {
             goal_id?: string | null;
             action?: components["schemas"]["AgentActionRequest"] | null;
             proposed_action?: components["schemas"]["AgentActionRequest"] | null;
+        };
+        /** AgentTraceResponse */
+        AgentTraceResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Thread Id */
+            thread_id?: string | null;
+            /** Event Seq */
+            event_seq: number;
+            /** Workflow Name */
+            workflow_name: string;
+            /** Step Name */
+            step_name: string;
+            /** Idempotency Key */
+            idempotency_key?: string | null;
+            /** Input Summary */
+            input_summary?: {
+                [key: string]: unknown;
+            } | null;
+            /** Output Summary */
+            output_summary?: {
+                [key: string]: unknown;
+            } | null;
+            /** Model Used */
+            model_used?: string | null;
+            /** Tokens In */
+            tokens_in?: number | null;
+            /** Tokens Out */
+            tokens_out?: number | null;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Latency Ms */
+            latency_ms?: number | null;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** AuthRequest */
         AuthRequest: {
@@ -1009,6 +1139,29 @@ export interface components {
              */
             token_type: string;
             user: components["schemas"]["UserProfileResponse"];
+        };
+        /** TraceSummaryResponse */
+        TraceSummaryResponse: {
+            /**
+             * Memories
+             * @description Non-deleted memories, including superseded history.
+             */
+            memories: number;
+            /**
+             * Active Goals
+             * @description Goals with active status.
+             */
+            active_goals: number;
+            /**
+             * Open Loops
+             * @description Loops not completed or dismissed.
+             */
+            open_loops: number;
+            /**
+             * Agent Runs
+             * @description Agent runs owned by the authenticated user.
+             */
+            agent_runs: number;
         };
         /** UrlPayload */
         UrlPayload: {
@@ -2046,6 +2199,88 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_agent_runs_api_traces_runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunTraceResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_thread_traces_api_traces_threads__thread_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentTraceResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trace_summary_api_traces_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceSummaryResponse"];
                 };
             };
         };
