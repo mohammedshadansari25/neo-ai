@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy import text
 
+from app.api.routes.agent import router as agent_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.capture import router as capture_router
 from app.api.routes.events import router as events_router
@@ -26,6 +27,7 @@ app.include_router(auth_router)
 app.include_router(capture_router)
 app.include_router(events_router)
 app.include_router(memories_router)
+app.include_router(agent_router)
 
 app.add_middleware(
     CORSMiddleware,

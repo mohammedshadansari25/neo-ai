@@ -1,0 +1,385 @@
+import hashlib
+import json
+import uuid
+from typing import Any, Literal, TypedDict
+
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.db.models import AgentRun, AgentTrace, Goal, OpenLoop
+from app.db.session import AsyncSessionLocal
+from app.services.embedder import embed_text
+from app.services.rag import hybrid_search
+
+
+class AgentState(TypedDict, total=False):
+    state_version: int
+    user_id: str
+    thread_id: str
+    prompt: str
+    idempotency_key: str
+    proposed_action: dict[str, Any] | None
+    retrieved_memories: list[dict[str, Any]]
+    plan: dict[str, Any]
+    approved: bool | None
+    rejection_reason: str | None
+    db_written: bool
+    written_id: str | None
+
+
+def deterministic_idempotency_key(thread_id: str, action: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        {"thread_id": thread_id, "action": action},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def _trace(
+    *,
+    user_id: uuid.UUID,
+    thread_id: str,
+    step_name: str,
+    status: Literal["success", "repaired", "interrupted", "failed", "skipped"],
+    input_summary: dict[str, Any] | None = None,
+    output_summary: dict[str, Any] | None = None,
+    idempotency_key: str | None = None,
+) -> None:
+    async with AsyncSessionLocal() as db:
+        db.add(
+            AgentTrace(
+                user_id=user_id,
+                thread_id=thread_id,
+                workflow_name="day5_agent",
+                step_name=step_name,
+                idempotency_key=idempotency_key,
+                input_summary=input_summary,
+                output_summary=output_summary,
+                status=status,
+            )
+        )
+        await db.commit()
+
+
+async def node_memory_retrieval(state: AgentState) -> dict[str, Any]:
+    user_id = uuid.UUID(state["user_id"])
+    embedding = await embed_text(state["prompt"])
+    async with AsyncSessionLocal() as db:
+        memories = await hybrid_search(
+            db=db,
+            user_id=user_id,
+            query=state["prompt"],
+            query_embedding=embedding,
+            limit=10,
+        )
+    retrieved = [
+        {"id": str(memory.id), "content": memory.content, "memory_type": memory.memory_type}
+        for memory in memories
+    ]
+    await _trace(
+        user_id=user_id,
+        thread_id=state["thread_id"],
+        step_name="memory_retrieval",
+        status="success",
+        input_summary={"prompt": state["prompt"]},
+        output_summary={"memory_count": len(retrieved)},
+    )
+    return {"retrieved_memories": retrieved, "state_version": 1, "db_written": False}
+
+
+def _infer_action(prompt: str) -> dict[str, Any] | None:
+    lowered = prompt.lower()
+    if "goal" in lowered and ("create" in lowered or "add" in lowered):
+        return {"action": "create_goal", "title": prompt[:300], "description": prompt}
+    if "open loop" in lowered or "open_loop" in lowered:
+        return {
+            "action": "create_open_loop",
+            "title": prompt[:400],
+            "description": prompt,
+            "loop_type": "unfinished_task",
+        }
+    return None
+
+
+async def node_synthesis_planning(state: AgentState) -> dict[str, Any]:
+    action = state.get("proposed_action") or _infer_action(state["prompt"])
+    plan = {
+        "summary": f"Plan for: {state['prompt']}",
+        "memory_ids": [item["id"] for item in state.get("retrieved_memories", [])],
+        "proposed_action": action,
+    }
+    await _trace(
+        user_id=uuid.UUID(state["user_id"]),
+        thread_id=state["thread_id"],
+        step_name="synthesis_planning",
+        status="success",
+        input_summary={"prompt": state["prompt"]},
+        output_summary=plan,
+    )
+    return {"proposed_action": action, "plan": plan, "state_version": 2}
+
+
+async def node_human_gate(state: AgentState) -> dict[str, Any]:
+    action = state.get("proposed_action")
+    if action is None:
+        return {"approved": True, "state_version": 3}
+
+    decision = interrupt(
+        {
+            "action": "approve_mutation",
+            "idempotency_key": state["idempotency_key"],
+            "payload": action,
+        }
+    )
+    approved = bool(decision.get("approved", False)) if isinstance(decision, dict) else False
+    reason = decision.get("reason") if isinstance(decision, dict) else None
+    return {
+        "approved": approved,
+        "rejection_reason": reason,
+        "state_version": 3,
+    }
+
+
+async def node_execute(state: AgentState) -> dict[str, Any]:
+    user_id = uuid.UUID(state["user_id"])
+    action = state.get("proposed_action")
+    if not state.get("approved") or action is None:
+        async with AsyncSessionLocal() as db:
+            run = (
+                await db.execute(
+                    select(AgentRun).where(
+                        AgentRun.thread_id == state["thread_id"],
+                        AgentRun.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if run is not None:
+                run.status = "rejected"
+                run.current_node = "execute"
+                run.pending_approval_payload = None
+            db.add(
+                AgentTrace(
+                    user_id=user_id,
+                    thread_id=state["thread_id"],
+                    workflow_name="day5_agent",
+                    step_name="execute",
+                    idempotency_key=state["idempotency_key"],
+                    input_summary={"approved": False},
+                    output_summary={"written": False},
+                    status="skipped",
+                )
+            )
+            await db.commit()
+        return {"db_written": False, "written_id": None, "state_version": 4}
+
+    async with AsyncSessionLocal() as db:
+        run = (
+            await db.execute(
+                select(AgentRun)
+                .where(
+                    AgentRun.thread_id == state["thread_id"],
+                    AgentRun.user_id == user_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if run is None:
+            raise RuntimeError("Agent run not found")
+
+        existing_trace = (
+            await db.execute(
+                select(AgentTrace).where(
+                    AgentTrace.user_id == user_id,
+                    AgentTrace.idempotency_key == state["idempotency_key"],
+                    AgentTrace.step_name == "execute",
+                    AgentTrace.status == "success",
+                )
+            )
+        ).scalar_one_or_none()
+
+        written_id: uuid.UUID | None = None
+        action_name = action["action"]
+        if existing_trace is not None:
+            output = existing_trace.output_summary or {}
+            raw_id = output.get("written_id")
+            written_id = uuid.UUID(str(raw_id)) if raw_id else None
+        elif action_name == "create_goal":
+            goal = Goal(
+                user_id=user_id,
+                title=action["title"],
+                description=action.get("description"),
+                status=action.get("status", "active"),
+                progress_pct=action.get("progress_pct", 0),
+            )
+            db.add(goal)
+            await db.flush()
+            written_id = goal.id
+        elif action_name == "update_goal":
+            goal = (
+                await db.execute(
+                    select(Goal)
+                    .where(
+                        Goal.id == action["target_id"],
+                        Goal.user_id == user_id,
+                    )
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if goal is None:
+                raise RuntimeError("Goal not found")
+            if action.get("title") is not None:
+                goal.title = action["title"]
+            if action.get("description") is not None:
+                goal.description = action["description"]
+            if action.get("status") is not None:
+                goal.status = action["status"]
+            if action.get("progress_pct") is not None:
+                goal.progress_pct = action["progress_pct"]
+            written_id = goal.id
+        elif action_name == "create_open_loop":
+            loop = OpenLoop(
+                user_id=user_id,
+                goal_id=action.get("goal_id"),
+                title=action["title"],
+                description=action.get("description"),
+                loop_type=action.get("loop_type", "unfinished_task"),
+                status=action.get("status", "pending_approval"),
+                priority_score=action.get("priority_score", 0.5),
+                due_at=action.get("due_at"),
+                proposed_tool_payload=action,
+            )
+            db.add(loop)
+            await db.flush()
+            written_id = loop.id
+        elif action_name == "update_open_loop":
+            loop = (
+                await db.execute(
+                    select(OpenLoop)
+                    .where(
+                        OpenLoop.id == action["target_id"],
+                        OpenLoop.user_id == user_id,
+                    )
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if loop is None:
+                raise RuntimeError("Open loop not found")
+            if action.get("title") is not None:
+                loop.title = action["title"]
+            if action.get("description") is not None:
+                loop.description = action["description"]
+            if action.get("status") is not None:
+                loop.status = action["status"]
+            if action.get("priority_score") is not None:
+                loop.priority_score = action["priority_score"]
+            if action.get("due_at") is not None:
+                loop.due_at = action["due_at"]
+            written_id = loop.id
+        else:
+            raise RuntimeError("Unsupported mutating action")
+
+        await db.flush()
+
+        postcondition = False
+        if action_name in {"create_goal", "update_goal"}:
+            verified = (
+                await db.execute(
+                    select(Goal).where(
+                        Goal.id == written_id,
+                        Goal.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            postcondition = verified is not None
+        else:
+            verified_loop = (
+                await db.execute(
+                    select(OpenLoop).where(
+                        OpenLoop.id == written_id,
+                        OpenLoop.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            postcondition = verified_loop is not None
+
+        if not postcondition:
+            run.status = "failed"
+            run.error_message = "Postcondition DB verification failed"
+            db.add(
+                AgentTrace(
+                    user_id=user_id,
+                    thread_id=state["thread_id"],
+                    workflow_name="day5_agent",
+                    step_name="execute",
+                    idempotency_key=state["idempotency_key"],
+                    input_summary={"action": action_name},
+                    output_summary={"written": False, "postcondition": False},
+                    status="failed",
+                )
+            )
+            await db.commit()
+            return {"db_written": False, "written_id": None, "state_version": 4}
+
+        run.status = "completed"
+        run.current_node = "execute"
+        run.pending_approval_payload = None
+        run.error_message = None
+        db.add(
+            AgentTrace(
+                user_id=user_id,
+                thread_id=state["thread_id"],
+                workflow_name="day5_agent",
+                step_name="execute",
+                idempotency_key=state["idempotency_key"],
+                input_summary={"action": action_name, "approved": True},
+                output_summary={"written": True, "written_id": str(written_id), "postcondition": True},
+                status="success",
+            )
+        )
+        await db.commit()
+        return {"db_written": True, "written_id": str(written_id), "state_version": 4}
+
+
+def build_agent_graph(checkpointer: AsyncPostgresSaver):
+    builder = StateGraph(AgentState)
+    builder.add_node("memory_retrieval", node_memory_retrieval)
+    builder.add_node("synthesis_planning", node_synthesis_planning)
+    builder.add_node("human_gate", node_human_gate)
+    builder.add_node("execute", node_execute)
+    builder.add_edge(START, "memory_retrieval")
+    builder.add_edge("memory_retrieval", "synthesis_planning")
+    builder.add_edge("synthesis_planning", "human_gate")
+    builder.add_edge("human_gate", "execute")
+    builder.add_edge("execute", END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _postgres_connection_string() -> str:
+    settings = get_settings()
+    return settings.DATABASE_SYNC_URL.replace("postgresql+psycopg://", "postgresql://")
+
+
+async def open_agent_checkpointer():
+    return AsyncPostgresSaver.from_conn_string(_postgres_connection_string())
+
+
+async def run_agent_thread(initial_state: dict[str, Any], thread_id: str):
+    async with AsyncPostgresSaver.from_conn_string(_postgres_connection_string()) as checkpointer:
+        await checkpointer.setup()
+        graph = build_agent_graph(checkpointer)
+        return await graph.ainvoke(initial_state, config={"configurable": {"thread_id": thread_id}})
+
+
+async def resume_agent_thread(thread_id: str, approved: bool, reason: str | None = None):
+    async with AsyncPostgresSaver.from_conn_string(_postgres_connection_string()) as checkpointer:
+        await checkpointer.setup()
+        graph = build_agent_graph(checkpointer)
+        return await graph.ainvoke(
+            Command(resume={"approved": approved, "reason": reason}),
+            config={"configurable": {"thread_id": thread_id}},
+        )
