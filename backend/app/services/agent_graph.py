@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import uuid
 from typing import Any, Literal, TypedDict
 
@@ -11,8 +12,10 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.db.models import AgentRun, AgentTrace, Goal, OpenLoop
 from app.db.session import AsyncSessionLocal
-from app.services.embedder import embed_text
+from app.services.embedder import EmbeddingError, embed_text
 from app.services.rag import hybrid_search
+
+_logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
@@ -68,12 +71,20 @@ async def _trace(
 
 async def node_memory_retrieval(state: AgentState) -> dict[str, Any]:
     user_id = uuid.UUID(state["user_id"])
-    embedding = await embed_text(state["prompt"])
+    prompt = state["prompt"]
+    try:
+        embedding = await embed_text(prompt)
+    except EmbeddingError as exc:
+        _logger.warning(
+            "Agent query embedding unavailable; using full-text retrieval (%s)",
+            type(exc).__name__,
+        )
+        embedding = None
     async with AsyncSessionLocal() as db:
         memories = await hybrid_search(
             db=db,
             user_id=user_id,
-            query=state["prompt"],
+            query=prompt,
             query_embedding=embedding,
             limit=10,
         )
@@ -242,9 +253,24 @@ async def node_execute(state: AgentState) -> dict[str, Any]:
                 goal.progress_pct = action["progress_pct"]
             written_id = goal.id
         elif action_name == "create_open_loop":
+            goal_id = action.get("goal_id")
+            goal_uuid: uuid.UUID | None = None
+            if goal_id is not None:
+                try:
+                    goal_uuid = uuid.UUID(str(goal_id))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError("Goal not found") from exc
+                owned_goal = await db.scalar(
+                    select(Goal.id).where(
+                        Goal.id == goal_uuid,
+                        Goal.user_id == user_id,
+                    )
+                )
+                if owned_goal is None:
+                    raise RuntimeError("Goal not found")
             loop = OpenLoop(
                 user_id=user_id,
-                goal_id=action.get("goal_id"),
+                goal_id=goal_uuid if goal_id is not None else None,
                 title=action["title"],
                 description=action.get("description"),
                 loop_type=action.get("loop_type", "unfinished_task"),

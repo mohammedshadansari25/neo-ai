@@ -1,13 +1,17 @@
+import logging
 import math
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import Memory
+
+_logger = logging.getLogger(__name__)
 
 
 def _id_of(item: Any) -> Any:
@@ -66,15 +70,36 @@ def detect_conflicts(
     return find_conflicts(ranked, threshold)
 
 
-def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
-    if len(left) != len(right) or not left:
+def cosine_similarity(left: Sequence[Any], right: Sequence[Any]) -> float:
+    left_values = _finite_vector(left)
+    right_values = _finite_vector(right)
+    if (
+        left_values is None
+        or right_values is None
+        or len(left_values) != len(right_values)
+    ):
         return 0.0
-    dot = sum(a * b for a, b in zip(left, right))
-    left_norm = math.sqrt(sum(a * a for a in left))
-    right_norm = math.sqrt(sum(b * b for b in right))
+    dot = sum(a * b for a, b in zip(left_values, right_values))
+    left_norm = math.sqrt(sum(a * a for a in left_values))
+    right_norm = math.sqrt(sum(b * b for b in right_values))
     if left_norm == 0.0 or right_norm == 0.0:
         return 0.0
     return dot / (left_norm * right_norm)
+
+
+def _finite_vector(values: Any) -> list[float] | None:
+    if (
+        not isinstance(values, Iterable)
+        or isinstance(values, (str, bytes, Mapping))
+    ):
+        return None
+    try:
+        vector = [float(value) for value in values]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not vector or not all(math.isfinite(value) for value in vector):
+        return None
+    return vector
 
 
 def deduplicate(
@@ -137,14 +162,21 @@ async def hybrid_search(
     db: AsyncSession,
     user_id: uuid.UUID,
     query: str,
-    query_embedding: Sequence[float],
+    query_embedding: Sequence[float] | None,
     limit: int = 10,
     memory_type: str | None = None,
 ) -> list[Memory]:
+    if not query.strip() or limit < 1:
+        return []
+
+    settings = get_settings()
+    embedding = _finite_vector(query_embedding)
+    if embedding is not None and len(embedding) != settings.EMBEDDING_DIM:
+        embedding = None
+
     candidate_limit = max(limit * 5, 50)
     params: dict[str, Any] = {
         "user_id": user_id,
-        "query_embedding": str(list(query_embedding)),
         "candidate_limit": candidate_limit,
     }
     active_filters = [
@@ -156,17 +188,6 @@ async def hybrid_search(
         active_filters.append("m.memory_type = :memory_type")
         params["memory_type"] = memory_type
 
-    await db.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
-
-    vector_sql = text(
-        f"""
-        SELECT m.id
-        FROM memories m
-        WHERE {' AND '.join(active_filters)}
-        ORDER BY m.embedding <=> CAST(:query_embedding AS vector)
-        LIMIT :candidate_limit
-        """
-    )
     fts_sql = text(
         f"""
         SELECT m.id
@@ -178,11 +199,35 @@ async def hybrid_search(
         """
     )
     fts_params = dict(params)
-    fts_params["query"] = query
+    fts_params["query"] = query.strip()
 
-    vector_rows = (await db.execute(vector_sql, params)).mappings().all()
+    vector_ids: list[uuid.UUID] = []
+    if embedding is not None:
+        vector_params = {
+            **params,
+            "query_embedding": str(embedding),
+        }
+        vector_sql = text(
+            f"""
+            SELECT m.id
+            FROM memories m
+            WHERE {' AND '.join(active_filters)}
+            ORDER BY m.embedding <=> CAST(:query_embedding AS vector)
+            LIMIT :candidate_limit
+            """
+        )
+        try:
+            await db.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
+            vector_rows = (await db.execute(vector_sql, vector_params)).mappings().all()
+            vector_ids = [row["id"] for row in vector_rows]
+        except SQLAlchemyError as exc:
+            await db.rollback()
+            _logger.warning(
+                "Vector retrieval failed; falling back to full-text search (%s)",
+                type(exc).__name__,
+            )
+
     fts_rows = (await db.execute(fts_sql, fts_params)).mappings().all()
-    vector_ids = [row["id"] for row in vector_rows]
     fts_ids = [row["id"] for row in fts_rows]
     memory_ids = list(dict.fromkeys([*vector_ids, *fts_ids]))
     if not memory_ids:

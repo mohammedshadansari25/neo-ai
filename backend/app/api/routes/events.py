@@ -1,15 +1,40 @@
 import asyncio
 import json
+import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from app.config import get_settings
 from app.core.security import get_current_user
 from app.db.models import User
 
 router = APIRouter(prefix="/api/events", tags=["events"])
+_logger = logging.getLogger(__name__)
+
+
+class SSEErrorDetail(BaseModel):
+    code: Literal["invalid_event_payload", "event_stream_unavailable"]
+    message: str
+
+
+class SSEErrorEvent(BaseModel):
+    event: Literal["error"] = "error"
+    error: SSEErrorDetail
+
+
+def _format_error_event(
+    code: Literal["invalid_event_payload", "event_stream_unavailable"],
+    message: str,
+) -> str:
+    payload = SSEErrorEvent(
+        error=SSEErrorDetail(code=code, message=message),
+    )
+    return f"event: error\ndata: {payload.model_dump_json()}\n\n"
 
 
 @router.get("/stream")
@@ -26,8 +51,12 @@ async def events_stream(
     stream_key = f"neo:events:{user_id}"
 
     async def event_generator():
-        redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+        redis_client: Redis | None = None
         try:
+            redis_client = Redis.from_url(
+                settings.REDIS_URL,
+                decode_responses=True,
+            )
             yield ": ping\n\n"
             last_id = "$"
 
@@ -37,23 +66,118 @@ async def events_stream(
                     yield ": heartbeat\n\n"
                     await asyncio.sleep(0)
                     continue
+                if not isinstance(raw, (list, tuple)):
+                    yield _format_error_event(
+                        "invalid_event_payload",
+                        "Event payload is invalid",
+                    )
+                    return
 
-                for _key, messages in raw:
-                    for msg_id, fields in messages:
+                for entry in raw:
+                    if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                        yield _format_error_event(
+                            "invalid_event_payload",
+                            "Event payload is invalid",
+                        )
+                        return
+                    returned_key, messages = entry
+                    if returned_key != stream_key:
+                        _logger.warning(
+                            "Ignoring event stream result for an unexpected key"
+                        )
+                        yield _format_error_event(
+                            "invalid_event_payload",
+                            "Event payload is invalid",
+                        )
+                        return
+                    if not isinstance(messages, (list, tuple)):
+                        yield _format_error_event(
+                            "invalid_event_payload",
+                            "Event payload is invalid",
+                        )
+                        continue
+                    for message in messages:
+                        if not isinstance(message, (list, tuple)) or len(message) != 2:
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event payload is invalid",
+                            )
+                            continue
+                        msg_id, fields = message
+                        if (
+                            not isinstance(msg_id, str)
+                            or "\r" in msg_id
+                            or "\n" in msg_id
+                        ):
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event identifier is invalid",
+                            )
+                            continue
                         last_id = msg_id
-                        payload_str = fields.get("payload", "{}")
+                        if not isinstance(fields, dict):
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event payload is invalid",
+                            )
+                            continue
+                        payload_str = fields.get("payload")
+                        if not isinstance(payload_str, str):
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event payload is invalid",
+                            )
+                            continue
                         try:
                             payload = json.loads(payload_str)
-                        except json.JSONDecodeError:
-                            payload = {"raw": payload_str}
+                        except (json.JSONDecodeError, TypeError):
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event payload is invalid",
+                            )
+                            continue
+
+                        if not isinstance(payload, dict):
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event payload is invalid",
+                            )
+                            continue
 
                         event_type = payload.get("event", "message")
+                        if (
+                            not isinstance(event_type, str)
+                            or not event_type.strip()
+                            or "\r" in event_type
+                            or "\n" in event_type
+                        ):
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event type is invalid",
+                            )
+                            continue
                         data = json.dumps(payload)
                         yield f"id: {msg_id}\nevent: {event_type}\ndata: {data}\n\n"
         except asyncio.CancelledError:
             pass
+        except (RedisError, RuntimeError, OSError) as exc:
+            _logger.warning(
+                "Authenticated event stream failed (%s)",
+                type(exc).__name__,
+            )
+            yield _format_error_event(
+                "event_stream_unavailable",
+                "Event stream is temporarily unavailable",
+            )
         finally:
-            await redis_client.aclose()
+            if redis_client is not None:
+                try:
+                    await redis_client.aclose()
+                except (RedisError, RuntimeError, OSError) as exc:
+                    _logger.warning(
+                        "Authenticated event stream cleanup failed (%s)",
+                        type(exc).__name__,
+                    )
 
     return StreamingResponse(
         event_generator(),
