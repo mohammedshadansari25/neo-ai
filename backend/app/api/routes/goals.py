@@ -117,7 +117,7 @@ async def delete_goal(
         select(Goal).where(
             Goal.id == goal_id,
             Goal.user_id == current_user.id,
-        )
+        ).with_for_update()
     )
     goal = result.scalar_one_or_none()
     if goal is None:
@@ -132,13 +132,21 @@ async def create_open_loop(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OpenLoopResponse:
+    if (
+        body.completed_at is not None
+        and body.status != OpenLoopStatus.COMPLETED
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="completed_at is only valid for completed open loops",
+        )
     if body.goal_id is not None:
         goal = (
             await db.execute(
                 select(Goal).where(
                     Goal.id == body.goal_id,
                     Goal.user_id == current_user.id,
-                )
+                ).with_for_update()
             )
         ).scalar_one_or_none()
         if goal is None:
@@ -238,7 +246,7 @@ async def update_open_loop(
                 select(Goal).where(
                     Goal.id == updates["goal_id"],
                     Goal.user_id == current_user.id,
-                )
+                ).with_for_update()
             )
         ).scalar_one_or_none()
         if goal is None:
@@ -255,14 +263,39 @@ async def update_open_loop(
         if item is None:
             raise HTTPException(status_code=404, detail="Captured item not found")
 
-    for field, value in updates.items():
-        setattr(loop, field, value.value if hasattr(value, "value") else value)
+    next_status = updates.get("status")
+    effective_status = (
+        next_status
+        if next_status is not None
+        else OpenLoopStatus(loop.status)
+    )
+    requested_completed_at = updates.get("completed_at")
     if (
-        "status" in updates
-        and updates["status"] == OpenLoopStatus.COMPLETED
-        and "completed_at" not in updates
+        requested_completed_at is not None
+        and effective_status != OpenLoopStatus.COMPLETED
     ):
-        loop.completed_at = datetime.now(UTC)
+        raise HTTPException(
+            status_code=422,
+            detail="completed_at is only valid for completed open loops",
+        )
+
+    for field, value in updates.items():
+        if field in {"status", "completed_at"}:
+            continue
+        setattr(loop, field, value.value if hasattr(value, "value") else value)
+    if "status" in updates:
+        loop.status = effective_status.value
+        loop.completed_at = (
+            requested_completed_at or datetime.now(UTC)
+            if effective_status == OpenLoopStatus.COMPLETED
+            else None
+        )
+    elif "completed_at" in updates:
+        loop.completed_at = (
+            requested_completed_at or datetime.now(UTC)
+            if effective_status == OpenLoopStatus.COMPLETED
+            else None
+        )
     await db.commit()
     await db.refresh(loop)
     return _serialize_loop(loop)
@@ -278,7 +311,7 @@ async def delete_open_loop(
         select(OpenLoop).where(
             OpenLoop.id == loop_id,
             OpenLoop.user_id == current_user.id,
-        )
+        ).with_for_update()
     )
     loop = result.scalar_one_or_none()
     if loop is None:
