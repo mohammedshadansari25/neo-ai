@@ -60,6 +60,9 @@ class SSEEventType(str, Enum):
     CAPTURE_STARTED = "capture.started"
     CAPTURE_DONE = "capture.done"
     CAPTURE_FAILED = "capture.failed"
+    MEMORY_CREATED = "memory.created"
+    MEMORY_DEDUPLICATED = "memory.deduplicated"
+    MEMORY_CONFLICT = "memory.conflict"
     HEARTBEAT = "heartbeat"
 
 

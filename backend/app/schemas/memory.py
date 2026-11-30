@@ -55,6 +55,15 @@ class MemorySearchResponse(BaseModel):
     results: list[MemoryResponse]
 
 
+class SupersedeMemoryRequest(BaseModel):
+    replacement_memory_id: UUID
+
+
+class SupersedeMemoryResponse(BaseModel):
+    superseded_memory_id: UUID
+    replacement_memory_id: UUID
+
+
 MemoryTypeEnum = MemoryType
 MemoryCreate = MemoryCreateRequest
 MemorySearch = MemorySearchRequest

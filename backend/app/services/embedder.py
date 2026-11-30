@@ -1,4 +1,4 @@
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, OpenAI
 
 from app.config import get_settings
 
@@ -44,6 +44,27 @@ class Embedder:
 
 
 EmbeddingService = Embedder
+
+
+class SyncEmbedder:
+    def __init__(self) -> None:
+        settings = get_settings()
+        self.model = settings.EMBEDDING_MODEL
+        self.dimensions = settings.EMBEDDING_DIM
+        self._client = OpenAI(api_key=settings.OPENAI_API_KEY)
+
+    def embed_text(self, text: str) -> list[float]:
+        response = self._client.embeddings.create(
+            model=self.model,
+            input=text,
+            dimensions=self.dimensions,
+        )
+        embedding = response.data[0].embedding
+        if len(embedding) != self.dimensions:
+            raise RuntimeError(
+                f"Embedding dimension mismatch: expected {self.dimensions}, got {len(embedding)}"
+            )
+        return embedding
 
 
 _embedder: Embedder | None = None

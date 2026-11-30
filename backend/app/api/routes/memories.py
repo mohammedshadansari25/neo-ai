@@ -13,6 +13,8 @@ from app.schemas.memory import (
     MemoryResponse,
     MemorySearchRequest,
     MemorySearchResponse,
+    SupersedeMemoryRequest,
+    SupersedeMemoryResponse,
 )
 from app.services.embedder import embed_text
 from app.services.rag import find_conflicts, hybrid_search
@@ -145,3 +147,45 @@ async def delete_memory(
         raise HTTPException(status_code=404, detail="Memory not found")
     memory.deleted_at = datetime.now(UTC)
     await db.commit()
+
+
+@router.post("/{memory_id}/supersede", response_model=SupersedeMemoryResponse)
+async def supersede_memory(
+    memory_id: uuid.UUID,
+    body: SupersedeMemoryRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SupersedeMemoryResponse:
+    source = (
+        await db.execute(
+            select(Memory).where(
+                Memory.id == memory_id,
+                Memory.user_id == current_user.id,
+                Memory.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if source is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+
+    replacement = (
+        await db.execute(
+            select(Memory).where(
+                Memory.id == body.replacement_memory_id,
+                Memory.user_id == current_user.id,
+                Memory.deleted_at.is_(None),
+                Memory.superseded_by.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if replacement is None:
+        raise HTTPException(status_code=404, detail="Replacement memory not found")
+    if replacement.id == source.id:
+        raise HTTPException(status_code=422, detail="A memory cannot supersede itself")
+
+    source.superseded_by = replacement.id
+    await db.commit()
+    return SupersedeMemoryResponse(
+        superseded_memory_id=source.id,
+        replacement_memory_id=replacement.id,
+    )
