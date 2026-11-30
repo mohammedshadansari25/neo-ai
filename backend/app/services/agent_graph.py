@@ -382,8 +382,14 @@ async def open_agent_checkpointer() -> AsyncIterator[AsyncPostgresSaver]:
     async with AsyncPostgresSaver.from_conn_string(
         _postgres_connection_string()
     ) as checkpointer:
-        await checkpointer.setup()
         yield checkpointer
+
+
+async def ensure_checkpointer_setup() -> None:
+    async with AsyncPostgresSaver.from_conn_string(
+        _postgres_connection_string()
+    ) as checkpointer:
+        await checkpointer.setup()
 
 
 async def run_agent_thread(initial_state: dict[str, Any], thread_id: str):
