@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
-export type AppRoute = "/" | "/memories" | "/workspace" | "/agents";
+export type AppRoute = "/" | "/memories" | "/workspace" | "/agents" | "/traces";
 
 interface AppShellProps {
   currentRoute: AppRoute;
@@ -23,6 +23,7 @@ const NAV_ITEMS: Array<{ route: AppRoute; label: string; icon: typeof LayoutDash
   { route: "/memories", label: "Memory Explorer", icon: Brain },
   { route: "/workspace", label: "Research & Goals", icon: Compass },
   { route: "/agents", label: "Agent Center", icon: Activity },
+  { route: "/traces", label: "Observability", icon: Activity },
 ];
 
 export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) {

@@ -2,21 +2,24 @@ import { useEffect, useState } from "react";
 import { AppShell, type AppRoute } from "./components/AppShell";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AgentPage } from "./pages/AgentPage";
+import { CapturePage } from "./pages/CapturePage";
 import { LoginPage } from "./pages/LoginPage";
+import { MemoriesPage } from "./pages/MemoriesPage";
+import { TracesPage } from "./pages/TracesPage";
+import { WorkspacePage } from "./pages/WorkspacePage";
 
 function normalizeRoute(pathname: string): AppRoute {
-  if (pathname === "/memories" || pathname === "/workspace" || pathname === "/agents") {
+  if (
+    pathname === "/memories" ||
+    pathname === "/workspace" ||
+    pathname === "/agents" ||
+    pathname === "/traces"
+  ) {
     return pathname;
   }
   return "/";
 }
-
-const ROUTE_TITLES: Record<AppRoute, string> = {
-  "/": "Command Center",
-  "/memories": "Memory & Knowledge Explorer",
-  "/workspace": "Research & Goal Workspace",
-  "/agents": "Agent Center",
-};
 
 function AuthenticatedApp() {
   const { user, isInitializing } = useAuth();
@@ -55,18 +58,14 @@ function AuthenticatedApp() {
     return <LoginPage />;
   }
 
-  return (
-    <AppShell currentRoute={route} onNavigate={navigate}>
-      <div className="neo-card" style={{ padding: "1.5rem" }}>
-        <h1 style={{ margin: "0 0 0.5rem", fontSize: "1.5rem", fontWeight: 700 }}>
-          {ROUTE_TITLES[route]}
-        </h1>
-        <p style={{ margin: 0, color: "var(--text-muted)" }}>
-          Signed in as <span className="mono">{user.email}</span>. Workspace modules unlock in Days 2–13.
-        </p>
-      </div>
-    </AppShell>
-  );
+  const page =
+    route === "/memories" ? <MemoriesPage />
+    : route === "/workspace" ? <WorkspacePage />
+    : route === "/agents" ? <AgentPage />
+    : route === "/traces" ? <TracesPage />
+    : <CapturePage />;
+
+  return <AppShell currentRoute={route} onNavigate={navigate}>{page}</AppShell>;
 }
 
 export function App() {
