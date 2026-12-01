@@ -1,11 +1,9 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from sqlalchemy import select
 
-from app.config import get_settings
 from app.core.security import get_current_user
 from app.db.models import AgentRun, AgentTrace, User
 from app.db.session import AsyncSessionLocal
@@ -18,14 +16,10 @@ from app.schemas.agent import (
 from app.services.agent_graph import (
     build_agent_graph,
     deterministic_idempotency_key,
+    open_agent_checkpointer,
 )
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
-
-
-def _pg_connection_string() -> str:
-    settings = get_settings()
-    return settings.DATABASE_SYNC_URL.replace("postgresql+psycopg://", "postgresql://")
 
 
 def _serialize_run(run: AgentRun) -> AgentRunResponse:
@@ -45,8 +39,7 @@ def _serialize_run(run: AgentRun) -> AgentRunResponse:
 
 
 async def _invoke_initial(run: AgentRun, prompt: str, action: dict | None) -> dict:
-    async with AsyncPostgresSaver.from_conn_string(_pg_connection_string()) as checkpointer:
-        await checkpointer.setup()
+    async with open_agent_checkpointer() as checkpointer:
         graph = build_agent_graph(checkpointer)
         initial = {
             "state_version": 1,
@@ -222,8 +215,7 @@ async def resume_agent(
         run.updated_at = run.updated_at
         await db.commit()
 
-    async with AsyncPostgresSaver.from_conn_string(_pg_connection_string()) as checkpointer:
-        await checkpointer.setup()
+    async with open_agent_checkpointer() as checkpointer:
         graph = build_agent_graph(checkpointer)
         state = await graph.ainvoke(
             Command(resume={"approved": body.approved, "reason": body.reason}),

@@ -19,7 +19,7 @@ jobs:
         ports:
           - "5432:5432"
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U neo -d neodb_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
@@ -41,7 +41,7 @@ jobs:
           DATABASE_ASYNC_URL: postgresql+asyncpg://neo:neo@localhost:5432/neodb_test
           DATABASE_SYNC_URL: postgresql+psycopg://neo:neo@localhost:5432/neodb_test
           REDIS_URL: redis://localhost:6379/0
-        run: cd backend && alembic upgrade head && pytest -q tests/backend
+        run: cd backend && alembic upgrade head && pytest -v --timeout=30 tests/backend
 
   frontend-checks:
     runs-on: ubuntu-latest

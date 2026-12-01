@@ -1,6 +1,8 @@
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from enum import Enum
 from typing import Any, cast
 
@@ -21,10 +23,18 @@ from app.api.routes.memories import router as memories_router
 from app.api.routes.traces import router as traces_router
 from app.config import get_settings
 from app.db.session import async_engine
+from app.services.agent_graph import ensure_checkpointer_setup
 
 settings = get_settings()
 
-app = FastAPI(title="Neo AI V1", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    await ensure_checkpointer_setup()
+    yield
+
+
+app = FastAPI(title="Neo AI V1", version="0.1.0", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(capture_router)
 app.include_router(events_router)
