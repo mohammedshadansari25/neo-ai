@@ -73,7 +73,7 @@ class LoopLocalRedis:
 
     async def ping(self) -> bool:
         client = await self._client_for_current_loop()
-        return bool(await client.ping())
+        return (await client.ping())
 
     async def aclose(self) -> None:
         loop = asyncio.get_running_loop()

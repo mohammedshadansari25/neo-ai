@@ -111,7 +111,7 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
     payload = ErrorEnvelope(
         error=ErrorDetail(
             code=f"http_{status_code}",
-            message=str(detail),
+            message=detail,
             request_id=request_id,
             details=[],
         )
