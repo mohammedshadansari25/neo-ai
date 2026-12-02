@@ -1,11 +1,9 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from sqlalchemy import select
 
-from app.config import get_settings
 from app.core.security import get_current_user
 from app.db.models import AgentRun, AgentTrace, User
 from app.db.session import AsyncSessionLocal
@@ -18,14 +16,10 @@ from app.schemas.agent import (
 from app.services.agent_graph import (
     build_agent_graph,
     deterministic_idempotency_key,
+    open_agent_checkpointer,
 )
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
-
-
-def _pg_connection_string() -> str:
-    settings = get_settings()
-    return settings.DATABASE_SYNC_URL.replace("postgresql+psycopg://", "postgresql://")
 
 
 def _serialize_run(run: AgentRun) -> AgentRunResponse:
@@ -45,15 +39,18 @@ def _serialize_run(run: AgentRun) -> AgentRunResponse:
 
 
 async def _invoke_initial(run: AgentRun, prompt: str, action: dict | None) -> dict:
-    async with AsyncPostgresSaver.from_conn_string(_pg_connection_string()) as checkpointer:
-        await checkpointer.setup()
+    async with open_agent_checkpointer() as checkpointer:
         graph = build_agent_graph(checkpointer)
         initial = {
             "state_version": 1,
             "user_id": str(run.user_id),
             "thread_id": run.thread_id,
             "prompt": prompt,
-            "idempotency_key": run.pending_approval_payload["idempotency_key"] if run.pending_approval_payload else deterministic_idempotency_key(run.thread_id, action or {}),
+            "idempotency_key": (
+                run.pending_approval_payload["idempotency_key"]
+                if run.pending_approval_payload
+                else deterministic_idempotency_key(run.thread_id, action or {})
+            ),
             "proposed_action": action,
             "approved": None,
             "db_written": False,
@@ -185,7 +182,11 @@ async def start_agent(
             run.current_node = "human_gate"
             run.state_version = 3
             run.pending_approval_payload = pending
-            interrupt_payload = state["__interrupt__"][0].value if isinstance(state.get("__interrupt__"), list) else pending
+            interrupt_payload = (
+                state["__interrupt__"][0].value
+                if isinstance(state.get("__interrupt__"), list)
+                else pending
+            )
             if isinstance(interrupt_payload, dict):
                 run.pending_approval_payload = interrupt_payload
             db.add(
@@ -265,8 +266,7 @@ async def resume_agent(
         await db.commit()
 
     try:
-        async with AsyncPostgresSaver.from_conn_string(_pg_connection_string()) as checkpointer:
-            await checkpointer.setup()
+        async with open_agent_checkpointer() as checkpointer:
             graph = build_agent_graph(checkpointer)
             state = await graph.ainvoke(
                 Command(resume={"approved": body.approved, "reason": body.reason}),

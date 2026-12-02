@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from sqlalchemy import delete, select
 from app.db.models import OpenLoop, User
 from app.db.session import SyncSessionLocal
 from app.main import app
+from app.services.agent_graph import _postgres_connection_string
 
 
 async def _embedding(_text: str) -> list[float]:
@@ -27,6 +29,35 @@ async def _register(client: httpx.AsyncClient, prefix: str) -> tuple[str, str]:
 def _cleanup(emails: list[str]) -> None:
     with SyncSessionLocal.begin() as session:
         session.execute(delete(User).where(User.email.in_(emails)))
+
+
+@pytest.mark.parametrize(
+    "driver",
+    ["postgresql+asyncpg", "postgresql+psycopg"],
+)
+def test_agent_checkpointer_dsn_normalizes_driver_and_preserves_credentials(
+    monkeypatch, driver: str
+):
+    monkeypatch.setattr(
+        "app.services.agent_graph.get_settings",
+        lambda: SimpleNamespace(
+            DATABASE_SYNC_URL=f"{driver}://neo:p%40ss@db.example:5432/neodb_test"
+        ),
+    )
+
+    assert _postgres_connection_string() == (
+        "postgresql://neo:p%40ss@db.example:5432/neodb_test"
+    )
+
+
+def test_agent_checkpointer_dsn_rejects_implicit_os_user(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.agent_graph.get_settings",
+        lambda: SimpleNamespace(DATABASE_SYNC_URL="postgresql:///neodb_test"),
+    )
+
+    with pytest.raises(ValueError, match="username, host, and database"):
+        _postgres_connection_string()
 
 
 @pytest.fixture(autouse=True)

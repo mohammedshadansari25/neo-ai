@@ -29,7 +29,8 @@ from app.core.middleware import (
     RedisRateLimitMiddleware,
     RequestIDMiddleware,
 )
-from app.db.session import AsyncSessionLocal
+from app.db.session import AsyncSessionLocal, async_engine
+from app.services.agent_graph import ensure_checkpointer_setup
 
 settings = get_settings()
 redis_client = LoopLocalRedis(
@@ -42,6 +43,7 @@ redis_client = LoopLocalRedis(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    await ensure_checkpointer_setup()
     try:
         yield
     finally:
