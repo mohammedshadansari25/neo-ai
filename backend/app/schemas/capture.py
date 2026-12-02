@@ -50,6 +50,7 @@ class CapturedItemResponse(BaseModel):
     title: str | None
     content_hash: str
     extraction_status: ExtractionStatusEnum
+    error_message: str | None = None
     celery_task_id: str | None = None
 
 

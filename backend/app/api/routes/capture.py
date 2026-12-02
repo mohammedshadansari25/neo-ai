@@ -99,6 +99,7 @@ async def capture_text(
         title=item.title,
         content_hash=item.content_hash,
         extraction_status=ExtractionStatusEnum(item.extraction_status),
+        error_message=item.error_message,
         celery_task_id=task_id,
     )
 
@@ -137,6 +138,7 @@ async def capture_url(
         title=item.title,
         content_hash=item.content_hash,
         extraction_status=ExtractionStatusEnum(item.extraction_status),
+        error_message=item.error_message,
         celery_task_id=task_id,
     )
 
@@ -208,5 +210,32 @@ async def capture_file(
         title=item.title,
         content_hash=item.content_hash,
         extraction_status=ExtractionStatusEnum(item.extraction_status),
+        error_message=item.error_message,
         celery_task_id=task_id,
+    )
+
+
+@router.get("/{item_id}", response_model=CapturedItemResponse)
+async def get_capture_status(
+    item_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CapturedItemResponse:
+    item = await db.scalar(
+        select(CapturedItem).where(
+            CapturedItem.id == item_id,
+            CapturedItem.user_id == current_user.id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Capture item not found")
+
+    return CapturedItemResponse(
+        id=item.id,
+        user_id=item.user_id,
+        source_type=SourceTypeEnum(item.source_type),
+        title=item.title,
+        content_hash=item.content_hash,
+        extraction_status=ExtractionStatusEnum(item.extraction_status),
+        error_message=item.error_message,
     )

@@ -46,12 +46,54 @@ async def _invoke_initial(run: AgentRun, prompt: str, action: dict | None) -> di
             "user_id": str(run.user_id),
             "thread_id": run.thread_id,
             "prompt": prompt,
-            "idempotency_key": run.pending_approval_payload["idempotency_key"] if run.pending_approval_payload else deterministic_idempotency_key(run.thread_id, action or {}),
+            "idempotency_key": (
+                run.pending_approval_payload["idempotency_key"]
+                if run.pending_approval_payload
+                else deterministic_idempotency_key(run.thread_id, action or {})
+            ),
             "proposed_action": action,
             "approved": None,
             "db_written": False,
         }
         return await graph.ainvoke(initial, config={"configurable": {"thread_id": run.thread_id}})
+
+
+async def _mark_run_failed(
+    user_id: uuid.UUID,
+    thread_id: str,
+    error: Exception,
+) -> None:
+    async with AsyncSessionLocal() as db:
+        run = (
+            await db.execute(
+                select(AgentRun)
+                .where(
+                    AgentRun.thread_id == thread_id,
+                    AgentRun.user_id == user_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if run is None:
+            return
+
+        pending = run.pending_approval_payload or {}
+        run.status = "failed"
+        run.error_message = f"{type(error).__name__}: {error}"[:1000]
+        run.pending_approval_payload = None
+        db.add(
+            AgentTrace(
+                user_id=user_id,
+                thread_id=thread_id,
+                workflow_name=run.workflow_name,
+                step_name="run_failure",
+                idempotency_key=pending.get("idempotency_key"),
+                input_summary={"current_node": run.current_node},
+                output_summary={"error_type": type(error).__name__},
+                status="failed",
+            )
+        )
+        await db.commit()
 
 
 @router.post("/start", response_model=AgentRunResult, status_code=status.HTTP_201_CREATED)
@@ -117,7 +159,11 @@ async def start_agent(
         await db.commit()
         await db.refresh(run)
 
-    state = await _invoke_initial(run, body.prompt, action)
+    try:
+        state = await _invoke_initial(run, body.prompt, action)
+    except Exception as exc:
+        await _mark_run_failed(current_user.id, thread_id, exc)
+        raise
     interrupted = "__interrupt__" in state
 
     async with AsyncSessionLocal() as db:
@@ -136,7 +182,11 @@ async def start_agent(
             run.current_node = "human_gate"
             run.state_version = 3
             run.pending_approval_payload = pending
-            interrupt_payload = state["__interrupt__"][0].value if isinstance(state.get("__interrupt__"), list) else pending
+            interrupt_payload = (
+                state["__interrupt__"][0].value
+                if isinstance(state.get("__interrupt__"), list)
+                else pending
+            )
             if isinstance(interrupt_payload, dict):
                 run.pending_approval_payload = interrupt_payload
             db.add(
@@ -215,12 +265,16 @@ async def resume_agent(
         run.updated_at = run.updated_at
         await db.commit()
 
-    async with open_agent_checkpointer() as checkpointer:
-        graph = build_agent_graph(checkpointer)
-        state = await graph.ainvoke(
-            Command(resume={"approved": body.approved, "reason": body.reason}),
-            config={"configurable": {"thread_id": thread_id}},
-        )
+    try:
+        async with open_agent_checkpointer() as checkpointer:
+            graph = build_agent_graph(checkpointer)
+            state = await graph.ainvoke(
+                Command(resume={"approved": body.approved, "reason": body.reason}),
+                config={"configurable": {"thread_id": thread_id}},
+            )
+    except Exception as exc:
+        await _mark_run_failed(current_user.id, thread_id, exc)
+        raise
 
     async with AsyncSessionLocal() as db:
         run = (
