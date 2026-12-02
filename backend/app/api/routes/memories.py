@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import UTC, datetime
 
@@ -13,20 +14,22 @@ from app.schemas.memory import (
     MemoryResponse,
     MemorySearchRequest,
     MemorySearchResponse,
+    MemoryType,
     SupersedeMemoryRequest,
     SupersedeMemoryResponse,
 )
-from app.services.embedder import embed_text
+from app.services.embedder import EmbeddingError, embed_text
 from app.services.rag import find_conflicts, hybrid_search
 
 router = APIRouter(prefix="/api/memories", tags=["memories"])
+_logger = logging.getLogger(__name__)
 
 
 def _serialize_memory(memory: Memory, conflicts: list[uuid.UUID] | None = None) -> MemoryResponse:
     return MemoryResponse(
         id=memory.id,
         user_id=memory.user_id,
-        memory_type=memory.memory_type,
+        memory_type=MemoryType(memory.memory_type),
         content=memory.content,
         valid_from=memory.valid_from,
         superseded_by=memory.superseded_by,
@@ -44,7 +47,13 @@ async def create_memory(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MemoryResponse:
-    embedding = await embed_text(body.content)
+    try:
+        embedding = await embed_text(body.content)
+    except EmbeddingError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="embedding_unavailable",
+        ) from exc
     memory_values = {
         "user_id": current_user.id,
         "memory_type": body.memory_type.value,
@@ -68,7 +77,14 @@ async def search_memories(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MemorySearchResponse:
-    embedding = await embed_text(body.query)
+    try:
+        embedding = await embed_text(body.query)
+    except EmbeddingError as exc:
+        _logger.warning(
+            "Memory query embedding unavailable; using full-text retrieval (%s)",
+            type(exc).__name__,
+        )
+        embedding = None
     memories = await hybrid_search(
         db=db,
         user_id=current_user.id,

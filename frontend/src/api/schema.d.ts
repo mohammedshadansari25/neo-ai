@@ -89,6 +89,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/me/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Me Summary */
+        get: operations["me_summary_api_auth_me_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/me/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Me Export */
+        get: operations["me_export_api_auth_me_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/capture/text": {
         parameters: {
             query?: never;
@@ -811,6 +845,117 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** ExportGoal */
+        ExportGoal: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string | null;
+            /** Target Date */
+            target_date: string | null;
+            /** Status */
+            status: string;
+            /** Progress Pct */
+            progress_pct: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ExportMemory */
+        ExportMemory: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Memory Type */
+            memory_type: string;
+            /** Content */
+            content: string;
+            /**
+             * Valid From
+             * Format: date-time
+             */
+            valid_from: string;
+            /** Confidence */
+            confidence: number;
+            /** Metadata Json */
+            metadata_json: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ExportOpenLoop */
+        ExportOpenLoop: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Goal Id */
+            goal_id: string | null;
+            /** Source Item Id */
+            source_item_id: string | null;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string | null;
+            /** Loop Type */
+            loop_type: string;
+            /** Status */
+            status: string;
+            /** Priority Score */
+            priority_score: number;
+            /** Due At */
+            due_at: string | null;
+            /** Completed At */
+            completed_at: string | null;
+            /** Proposed Tool Payload */
+            proposed_tool_payload: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ExportProfile */
+        ExportProfile: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Email */
+            email: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /**
          * ExtractionStatusEnum
          * @enum {string}
@@ -1189,6 +1334,21 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** UserExportResponse */
+        UserExportResponse: {
+            profile: components["schemas"]["ExportProfile"];
+            /**
+             * Exported At
+             * Format: date-time
+             */
+            exported_at: string;
+            /** Memories */
+            memories: components["schemas"]["ExportMemory"][];
+            /** Goals */
+            goals: components["schemas"]["ExportGoal"][];
+            /** Open Loops */
+            open_loops: components["schemas"]["ExportOpenLoop"][];
+        };
         /** UserProfileResponse */
         UserProfileResponse: {
             /**
@@ -1202,6 +1362,31 @@ export interface components {
             profile_summary: {
                 [key: string]: unknown;
             };
+        };
+        /** UserSummaryResponse */
+        UserSummaryResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Email */
+            email: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Active Memories */
+            active_memories: number;
+            /** Captured Items */
+            captured_items: number;
+            /** Open Loops */
+            open_loops: number;
+            /** Active Goals */
+            active_goals: number;
+            /** Agent Runs */
+            agent_runs: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -1369,6 +1554,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserProfileResponse"];
+                };
+            };
+        };
+    };
+    me_summary_api_auth_me_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserSummaryResponse"];
+                };
+            };
+        };
+    };
+    me_export_api_auth_me_export_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserExportResponse"];
                 };
             };
         };

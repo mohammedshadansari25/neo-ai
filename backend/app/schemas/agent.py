@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AgentActionRequest(BaseModel):
@@ -29,6 +29,13 @@ class AgentStartRequest(BaseModel):
     goal_id: uuid.UUID | None = None
     action: AgentActionRequest | None = None
     proposed_action: AgentActionRequest | None = None
+
+    @field_validator("prompt")
+    @classmethod
+    def prompt_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Prompt must not be empty or whitespace")
+        return value
 
 
 class AgentResumeRequest(BaseModel):

@@ -211,6 +211,58 @@
         ]
       }
     },
+    "/api/auth/me/summary": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Me Summary",
+        "operationId": "me_summary_api_auth_me_summary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummaryResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/auth/me/export": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Me Export",
+        "operationId": "me_export_api_auth_me_export_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserExportResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/capture/text": {
       "post": {
         "tags": [
@@ -2607,6 +2659,267 @@
         ],
         "title": "ErrorEnvelope"
       },
+      "ExportGoal": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "title": "Progress Pct"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "target_date",
+          "status",
+          "progress_pct",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ExportGoal"
+      },
+      "ExportMemory": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "memory_type": {
+            "type": "string",
+            "title": "Memory Type"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Valid From"
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence"
+          },
+          "metadata_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metadata Json"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "memory_type",
+          "content",
+          "valid_from",
+          "confidence",
+          "metadata_json",
+          "created_at"
+        ],
+        "title": "ExportMemory"
+      },
+      "ExportOpenLoop": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "goal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Id"
+          },
+          "source_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Item Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "loop_type": {
+            "type": "string",
+            "title": "Loop Type"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "priority_score": {
+            "type": "number",
+            "title": "Priority Score"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "proposed_tool_payload": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Tool Payload"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "goal_id",
+          "source_item_id",
+          "title",
+          "description",
+          "loop_type",
+          "status",
+          "priority_score",
+          "due_at",
+          "completed_at",
+          "proposed_tool_payload",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ExportOpenLoop"
+      },
+      "ExportProfile": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "created_at"
+        ],
+        "title": "ExportProfile"
+      },
       "ExtractionStatusEnum": {
         "type": "string",
         "enum": [
@@ -3647,6 +3960,48 @@
         ],
         "title": "UrlPayload"
       },
+      "UserExportResponse": {
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/ExportProfile"
+          },
+          "exported_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Exported At"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/ExportMemory"
+            },
+            "type": "array",
+            "title": "Memories"
+          },
+          "goals": {
+            "items": {
+              "$ref": "#/components/schemas/ExportGoal"
+            },
+            "type": "array",
+            "title": "Goals"
+          },
+          "open_loops": {
+            "items": {
+              "$ref": "#/components/schemas/ExportOpenLoop"
+            },
+            "type": "array",
+            "title": "Open Loops"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "exported_at",
+          "memories",
+          "goals",
+          "open_loops"
+        ],
+        "title": "UserExportResponse"
+      },
       "UserProfileResponse": {
         "properties": {
           "id": {
@@ -3671,6 +4026,56 @@
           "profile_summary"
         ],
         "title": "UserProfileResponse"
+      },
+      "UserSummaryResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "active_memories": {
+            "type": "integer",
+            "title": "Active Memories"
+          },
+          "captured_items": {
+            "type": "integer",
+            "title": "Captured Items"
+          },
+          "open_loops": {
+            "type": "integer",
+            "title": "Open Loops"
+          },
+          "active_goals": {
+            "type": "integer",
+            "title": "Active Goals"
+          },
+          "agent_runs": {
+            "type": "integer",
+            "title": "Agent Runs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "created_at",
+          "active_memories",
+          "captured_items",
+          "open_loops",
+          "active_goals",
+          "agent_runs"
+        ],
+        "title": "UserSummaryResponse"
       },
       "ValidationError": {
         "properties": {

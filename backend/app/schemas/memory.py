@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class MemoryType(str, Enum):
@@ -19,11 +19,25 @@ class MemoryCreateRequest(BaseModel):
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("content")
+    @classmethod
+    def content_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Content must not be empty or whitespace")
+        return value
+
 
 class MemorySearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=10_000)
     limit: int = Field(default=10, ge=1, le=100)
     memory_type: MemoryType | None = None
+
+    @field_validator("query")
+    @classmethod
+    def query_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Query must not be empty or whitespace")
+        return value
 
 
 class MemorySourceResponse(BaseModel):

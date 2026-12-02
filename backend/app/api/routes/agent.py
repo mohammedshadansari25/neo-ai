@@ -5,7 +5,7 @@ from langgraph.types import Command
 from sqlalchemy import select
 
 from app.core.security import get_current_user
-from app.db.models import AgentRun, AgentTrace, User
+from app.db.models import AgentRun, AgentTrace, Goal, User
 from app.db.session import AsyncSessionLocal
 from app.schemas.agent import (
     AgentResumeRequest,
@@ -123,6 +123,16 @@ async def start_agent(
         ).scalar_one_or_none()
         if existing is not None:
             raise HTTPException(status_code=409, detail="Agent thread already exists")
+
+        if body.goal_id is not None:
+            owned_goal = await db.scalar(
+                select(Goal.id).where(
+                    Goal.id == body.goal_id,
+                    Goal.user_id == current_user.id,
+                )
+            )
+            if owned_goal is None:
+                raise HTTPException(status_code=404, detail="Goal not found")
 
         pending = None
         if action is not None:
