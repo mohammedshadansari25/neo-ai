@@ -18,6 +18,7 @@ celery_app = Celery(
     "neo_worker",
     broker=settings.CELERY_BROKER_URL,
     backend=settings.REDIS_URL,
+    include=["app.worker.extraction"],
 )
 
 celery_app.conf.update(
