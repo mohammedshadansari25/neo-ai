@@ -29,7 +29,7 @@ from app.core.middleware import (
     RedisRateLimitMiddleware,
     RequestIDMiddleware,
 )
-from app.db.session import AsyncSessionLocal, async_engine
+from app.db.session import AsyncSessionLocal
 from app.services.agent_graph import ensure_checkpointer_setup
 
 settings = get_settings()
