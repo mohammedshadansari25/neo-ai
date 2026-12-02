@@ -30,6 +30,7 @@ from app.core.middleware import (
     RequestIDMiddleware,
 )
 from app.db.session import AsyncSessionLocal
+from app.services.agent_graph import ensure_checkpointer_setup
 
 settings = get_settings()
 redis_client = LoopLocalRedis(
@@ -42,6 +43,7 @@ redis_client = LoopLocalRedis(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    await ensure_checkpointer_setup()
     try:
         yield
     finally:
@@ -111,7 +113,7 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
     payload = ErrorEnvelope(
         error=ErrorDetail(
             code=f"http_{status_code}",
-            message=str(detail),
+            message=detail,
             request_id=request_id,
             details=[],
         )

@@ -2,12 +2,14 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-from sqlalchemy import select
+from sqlalchemy import make_url, select
 
 from app.config import get_settings
 from app.db.models import AgentRun, AgentTrace, Goal, OpenLoop
@@ -387,23 +389,43 @@ def build_agent_graph(checkpointer: AsyncPostgresSaver):
 
 def _postgres_connection_string() -> str:
     settings = get_settings()
-    return settings.DATABASE_SYNC_URL.replace("postgresql+psycopg://", "postgresql://")
+    url = make_url(settings.DATABASE_SYNC_URL)
+    if url.drivername not in {
+        "postgresql",
+        "postgresql+asyncpg",
+        "postgresql+psycopg",
+    }:
+        raise ValueError("Agent checkpointer requires a PostgreSQL connection URL")
+    if not url.username or not url.host or not url.database:
+        raise ValueError(
+            "Agent checkpointer URL must specify a username, host, and database"
+        )
+    return url.set(drivername="postgresql").render_as_string(hide_password=False)
 
 
-async def open_agent_checkpointer():
-    return AsyncPostgresSaver.from_conn_string(_postgres_connection_string())
+@asynccontextmanager
+async def open_agent_checkpointer() -> AsyncIterator[AsyncPostgresSaver]:
+    async with AsyncPostgresSaver.from_conn_string(
+        _postgres_connection_string()
+    ) as checkpointer:
+        yield checkpointer
+
+
+async def ensure_checkpointer_setup() -> None:
+    async with AsyncPostgresSaver.from_conn_string(
+        _postgres_connection_string()
+    ) as checkpointer:
+        await checkpointer.setup()
 
 
 async def run_agent_thread(initial_state: dict[str, Any], thread_id: str):
-    async with AsyncPostgresSaver.from_conn_string(_postgres_connection_string()) as checkpointer:
-        await checkpointer.setup()
+    async with open_agent_checkpointer() as checkpointer:
         graph = build_agent_graph(checkpointer)
         return await graph.ainvoke(initial_state, config={"configurable": {"thread_id": thread_id}})
 
 
 async def resume_agent_thread(thread_id: str, approved: bool, reason: str | None = None):
-    async with AsyncPostgresSaver.from_conn_string(_postgres_connection_string()) as checkpointer:
-        await checkpointer.setup()
+    async with open_agent_checkpointer() as checkpointer:
         graph = build_agent_graph(checkpointer)
         return await graph.ainvoke(
             Command(resume={"approved": approved, "reason": reason}),
