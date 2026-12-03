@@ -15,9 +15,17 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.core.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
 from app.db.models import CapturedItem, Memory, MemoryLink, MemorySource
 from app.db.session import SyncSessionLocal
+from app.services.embedder import embedding_breaker
 from app.worker.celery_app import celery_app
+
+_extraction_llm_breaker = CircuitBreaker(
+    name="extraction-llm",
+    failure_threshold=5,
+    reset_timeout_seconds=30.0,
+)
 
 
 class ExtractedMemoryType(str, Enum):
@@ -69,7 +77,8 @@ def _extract_pdf_content(storage_path: str, max_pages: int) -> str:
     pages = []
     for idx in range(min(doc.page_count, max_pages)):
         page = doc.load_page(idx)
-        page_text = page.get_text("text").strip()
+        raw_page_text = page.get_text("text")
+        page_text = raw_page_text.strip() if isinstance(raw_page_text, str) else ""
         if len(page_text) >= 50:
             pages.append(page_text)
         else:
@@ -103,6 +112,7 @@ def _extract_structured_memories(extracted_text: str) -> list[ExtractedMemory]:
 
     if settings.OPENAI_API_KEY and not settings.OPENAI_API_KEY.startswith("sk-placeholder"):
         try:
+            _extraction_llm_breaker.allow_request()
             client = OpenAI(api_key=settings.OPENAI_API_KEY)
             response = client.chat.completions.create(
                 model=settings.PRIMARY_LLM_MODEL,
@@ -120,12 +130,21 @@ def _extract_structured_memories(extracted_text: str) -> list[ExtractedMemory]:
                     {"role": "user", "content": extracted_text[:100_000]},
                 ],
             )
+            _extraction_llm_breaker.record_success()
             content = response.choices[0].message.content
             if content:
                 envelope = ExtractedMemoryEnvelope.model_validate(json.loads(content))
                 if envelope.memories:
                     return envelope.memories
+        except CircuitBreakerOpenError:
+            return [
+                ExtractedMemory(
+                    content=f"{extracted_text[:100_000]}",
+                    confidence=0.5,
+                )
+            ]
         except Exception:  # noqa: BLE001
+            _extraction_llm_breaker.record_failure()
             # Extraction fallback remains deterministic and non-destructive.
             return [
                 ExtractedMemory(
@@ -144,17 +163,23 @@ def _extract_structured_memories(extracted_text: str) -> list[ExtractedMemory]:
 
 def _embed_sync(text: str) -> list[float]:
     settings = get_settings()
+    embedding_breaker.allow_request()
     client = OpenAI(api_key=settings.OPENAI_API_KEY)
-    response = client.embeddings.create(
-        model=settings.EMBEDDING_MODEL,
-        input=text,
-        dimensions=settings.EMBEDDING_DIM,
-    )
-    embedding = response.data[0].embedding
-    if len(embedding) != settings.EMBEDDING_DIM:
-        raise RuntimeError(
-            f"Embedding dimension mismatch: expected {settings.EMBEDDING_DIM}, got {len(embedding)}"
+    try:
+        response = client.embeddings.create(
+            model=settings.EMBEDDING_MODEL,
+            input=text,
+            dimensions=settings.EMBEDDING_DIM,
         )
+        embedding = response.data[0].embedding
+        if len(embedding) != settings.EMBEDDING_DIM:
+            raise RuntimeError(
+                f"Embedding dimension mismatch: expected {settings.EMBEDDING_DIM}, got {len(embedding)}"
+            )
+    except Exception:
+        embedding_breaker.record_failure()
+        raise
+    embedding_breaker.record_success()
     return embedding
 
 
@@ -247,7 +272,7 @@ def _consolidate_extracted_memories(
                 content=extracted.content,
                 embedding=embedding,
                 confidence=extracted.confidence,
-                metadata_json={"source_item_id": item_id},
+                metadata_json={"source_type": "capture", "source_item_id": item_id},
             )
             .on_conflict_do_nothing(index_elements=[Memory.id])
             .returning(Memory.id)
@@ -468,7 +493,7 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
 
     except Exception as exc:
         retry_count = int(getattr(self.request, "retries", 0))
-        max_retries = int(self.max_retries if self.max_retries is not None else 3)
+        max_retries = self.max_retries if self.max_retries is not None else 3
         retries_exhausted = retry_count >= max_retries
         error_message = f"{type(exc).__name__}: {exc}"[:1000]
         with SyncSessionLocal.begin() as session:

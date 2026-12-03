@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -48,6 +48,12 @@ class MemorySourceResponse(BaseModel):
     excerpt: str | None = None
 
 
+class MemoryProvenance(BaseModel):
+    source_type: Literal["capture", "agent", "manual"] = "manual"
+    source_item_id: UUID | None = None
+    agent_thread_id: str | None = None
+
+
 class MemoryResponse(BaseModel):
     id: UUID
     user_id: UUID
@@ -62,6 +68,7 @@ class MemoryResponse(BaseModel):
     rrf_score: float | None = None
     conflicts: list[UUID] = Field(default_factory=list)
     sources: list[MemorySourceResponse] = Field(default_factory=list)
+    provenance: MemoryProvenance | None = None
 
 
 class MemorySearchResponse(BaseModel):
