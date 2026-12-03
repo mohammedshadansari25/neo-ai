@@ -208,6 +208,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dashboard/briefing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Dashboard Briefing */
+        get: operations["get_dashboard_briefing_api_dashboard_briefing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/events/stream": {
         parameters: {
             query?: never;
@@ -805,6 +822,60 @@ export interface components {
             /** File */
             file: string;
         };
+        /** BriefingCounts */
+        BriefingCounts: {
+            /** Active Memories */
+            active_memories: number;
+            /** Active Goals */
+            active_goals: number;
+            /** Open Loops */
+            open_loops: number;
+            /** Upcoming Deadlines */
+            upcoming_deadlines: number;
+            /** Stalled Goals */
+            stalled_goals: number;
+        };
+        /** BriefingDeadlineItem */
+        BriefingDeadlineItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Loop Type */
+            loop_type: string;
+            /** Status */
+            status: string;
+            /** Priority Score */
+            priority_score: number;
+            /** Due At */
+            due_at?: string | null;
+            /** Goal Id */
+            goal_id?: string | null;
+        };
+        /** BriefingGoalItem */
+        BriefingGoalItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Status */
+            status: string;
+            /** Progress Pct */
+            progress_pct: number;
+            /** Target Date */
+            target_date?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** CaptureReviewMemoryInput */
         CaptureReviewMemoryInput: {
             /** Content */
@@ -877,6 +948,21 @@ export interface components {
             error_message?: string | null;
             /** Celery Task Id */
             celery_task_id?: string | null;
+        };
+        /** DashboardBriefingResponse */
+        DashboardBriefingResponse: {
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Upcoming Deadlines */
+            upcoming_deadlines?: components["schemas"]["BriefingDeadlineItem"][];
+            /** Stalled Goals */
+            stalled_goals?: components["schemas"]["BriefingGoalItem"][];
+            /** Recent Triggers */
+            recent_triggers?: components["schemas"]["BriefingDeadlineItem"][];
+            counts: components["schemas"]["BriefingCounts"];
         };
         /** ErrorDetail */
         ErrorDetail: {
@@ -1823,6 +1909,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dashboard_briefing_api_dashboard_briefing_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardBriefingResponse"];
                 };
             };
         };

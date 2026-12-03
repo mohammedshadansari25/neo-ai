@@ -21,6 +21,7 @@ from app.core.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
 from app.db.models import CapturedItem, Memory, MemoryLink, MemorySource
 from app.db.session import SyncSessionLocal
 from app.services.embedder import embedding_breaker
+from app.services.proactive import evaluate_post_capture_triggers
 from app.worker.celery_app import celery_app
 
 _extraction_llm_breaker = CircuitBreaker(
@@ -562,6 +563,13 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
                 user_id,
                 extracted_memories,
                 _publish,
+            )
+            evaluate_post_capture_triggers(
+                session,
+                item_id=item_id,
+                user_id=user_id,
+                memories=extracted_memories,
+                publish=_publish,
             )
             item.extraction_status = "completed"
             item.confidence_score = min_confidence

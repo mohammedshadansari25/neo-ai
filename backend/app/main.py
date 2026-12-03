@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.routes.agent import router as agent_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.capture import router as capture_router
+from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.events import router as events_router
 from app.api.routes.goals import router as goals_router
 from app.api.routes.memories import router as memories_router
@@ -55,6 +56,7 @@ app = FastAPI(title="Neo AI V1", version="0.1.0", lifespan=lifespan)
 app.state.redis = redis_client
 app.include_router(auth_router)
 app.include_router(capture_router)
+app.include_router(dashboard_router)
 app.include_router(events_router)
 app.include_router(memories_router)
 app.include_router(agent_router)

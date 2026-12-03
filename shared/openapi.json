@@ -507,6 +507,32 @@
         }
       }
     },
+    "/api/dashboard/briefing": {
+      "get": {
+        "tags": [
+          "dashboard"
+        ],
+        "summary": "Get Dashboard Briefing",
+        "operationId": "get_dashboard_briefing_api_dashboard_briefing_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardBriefingResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/events/stream": {
       "get": {
         "tags": [
@@ -2596,6 +2622,149 @@
         ],
         "title": "Body_capture_file_api_capture_file_post"
       },
+      "BriefingCounts": {
+        "properties": {
+          "active_memories": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Memories"
+          },
+          "active_goals": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Goals"
+          },
+          "open_loops": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Open Loops"
+          },
+          "upcoming_deadlines": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Upcoming Deadlines"
+          },
+          "stalled_goals": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Stalled Goals"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active_memories",
+          "active_goals",
+          "open_loops",
+          "upcoming_deadlines",
+          "stalled_goals"
+        ],
+        "title": "BriefingCounts"
+      },
+      "BriefingDeadlineItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "loop_type": {
+            "type": "string",
+            "title": "Loop Type"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "priority_score": {
+            "type": "number",
+            "title": "Priority Score"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "goal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "loop_type",
+          "status",
+          "priority_score"
+        ],
+        "title": "BriefingDeadlineItem"
+      },
+      "BriefingGoalItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "title": "Progress Pct"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "progress_pct",
+          "updated_at"
+        ],
+        "title": "BriefingGoalItem"
+      },
       "CaptureReviewMemoryInput": {
         "properties": {
           "content": {
@@ -2800,6 +2969,45 @@
           "extraction_status"
         ],
         "title": "CapturedItemResponse"
+      },
+      "DashboardBriefingResponse": {
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "upcoming_deadlines": {
+            "items": {
+              "$ref": "#/components/schemas/BriefingDeadlineItem"
+            },
+            "type": "array",
+            "title": "Upcoming Deadlines"
+          },
+          "stalled_goals": {
+            "items": {
+              "$ref": "#/components/schemas/BriefingGoalItem"
+            },
+            "type": "array",
+            "title": "Stalled Goals"
+          },
+          "recent_triggers": {
+            "items": {
+              "$ref": "#/components/schemas/BriefingDeadlineItem"
+            },
+            "type": "array",
+            "title": "Recent Triggers"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/BriefingCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "generated_at",
+          "counts"
+        ],
+        "title": "DashboardBriefingResponse"
       },
       "ErrorDetail": {
         "properties": {
