@@ -4,6 +4,7 @@ from celery import Celery
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
+import app.core.xray  # noqa: F401
 from app.config import get_settings
 
 settings = get_settings()

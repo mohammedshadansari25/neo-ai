@@ -54,4 +54,4 @@ python_files = ["test_*.py", "spike_*.py"]
 testpaths = ["tests"]
 
 [tool.ruff.lint]
-ignore = ["B008"]
+ignore = ["B008", "EXE002"]
