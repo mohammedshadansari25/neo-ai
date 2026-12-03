@@ -31,7 +31,29 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    beat_schedule={
+        "hourly-proactive-scan": {
+            "task": "scan_proactive_triggers",
+            "schedule": 3600.0,
+        },
+    },
 )
+
+
+@celery_app.task(bind=True, name="scan_proactive_triggers", max_retries=2)
+def scan_proactive_triggers_task(self) -> dict[str, int]:
+    """Hourly Celery Beat scan for <=48h deadlines and >=72h stalled goals."""
+    import redis as redis_sync
+
+    from app.db.session import SyncSessionLocal
+    from app.services.proactive import run_proactive_scan
+
+    r = redis_sync.from_url(settings.REDIS_URL, decode_responses=True)
+    try:
+        with SyncSessionLocal.begin() as session:
+            return run_proactive_scan(session, redis_client=r)
+    finally:
+        r.close()
 
 
 @celery_app.task(bind=True, name="spike_c_insert_row", max_retries=3)

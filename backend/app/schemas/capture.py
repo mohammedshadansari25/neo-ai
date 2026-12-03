@@ -82,6 +82,8 @@ class SSEEventType(str, Enum):
     MEMORY_CREATED = "memory.created"
     MEMORY_DEDUPLICATED = "memory.deduplicated"
     MEMORY_CONFLICT = "memory.conflict"
+    OPEN_LOOP_CREATED = "open_loop_created"
+    PROACTIVE_TRIGGER = "proactive_trigger"
     HEARTBEAT = "heartbeat"
 
 
