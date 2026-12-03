@@ -1,7 +1,8 @@
 import logging
 import math
+import re
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import select, text
@@ -246,4 +247,192 @@ async def hybrid_search(
     fts_memories = [memories[item_id] for item_id in fts_ids if item_id in memories]
     fused = reciprocal_rank_fusion(vector_memories, fts_memories)
     deduplicated = deduplicate([item for item, _score in fused])
-    return deduplicated[:limit]
+    reranked = rerank_memories(query, deduplicated, top_k=limit)
+    return reranked[:limit]
+
+
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+        "how", "in", "is", "it", "of", "on", "or", "that", "the", "this",
+        "to", "was", "what", "when", "where", "which", "who", "why", "with",
+    }
+)
+_RANKER_CACHE: dict[str, Any] = {}
+
+
+def _get_flashrank_ranker(model_name: str) -> Any | None:
+    if model_name in _RANKER_CACHE:
+        return _RANKER_CACHE[model_name]
+    try:
+        from flashrank import Ranker  # type: ignore[import-not-found]
+
+        ranker = Ranker(model_name=model_name)
+        _RANKER_CACHE[model_name] = ranker
+        return ranker
+    except Exception as exc:  # noqa: BLE001
+        _logger.info("FlashRank unavailable (%s); using lexical fallback", type(exc).__name__)
+        _RANKER_CACHE[model_name] = None
+        return None
+
+
+def _tokenize(text_value: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9_]+", text_value.lower())
+        if tok not in _STOPWORDS and len(tok) > 1
+    }
+
+
+def _lexical_overlap_score(query: str, content: str) -> float:
+    q_tokens = _tokenize(query)
+    if not q_tokens:
+        return 0.0
+    d_tokens = _tokenize(content)
+    if not d_tokens:
+        return 0.0
+    return len(q_tokens & d_tokens) / len(q_tokens)
+
+
+def rerank_memories(
+    query: str,
+    memories: Sequence[Memory],
+    top_k: int | None = None,
+) -> list[Memory]:
+    """Rerank candidate memories with FlashRank, falling back safely if unavailable."""
+    items = list(memories)
+    if not items or not query.strip():
+        return items[:top_k] if top_k is not None else items
+
+    settings = get_settings()
+    if not settings.RERANK_ENABLED:
+        return items[:top_k] if top_k is not None else items
+
+    ranker = _get_flashrank_ranker(settings.RERANK_MODEL)
+    if ranker is not None:
+        try:
+            from flashrank import RerankRequest  # type: ignore[import-not-found]
+
+            passages = [{"id": idx, "text": m.content} for idx, m in enumerate(items)]
+            ranked_raw = ranker.rerank(RerankRequest(query=query, passages=passages))
+            scored: list[Memory] = []
+            for entry in ranked_raw:
+                idx = int(entry["id"])
+                mem = items[idx]
+                mem._rerank_score = float(entry.get("score", 0.0))  # type: ignore[attr-defined]
+                scored.append(mem)
+            return scored[:top_k] if top_k is not None else scored
+        except Exception as exc:  # noqa: BLE001
+            _logger.warning("FlashRank rerank failed (%s); falling back", type(exc).__name__)
+
+    # Deterministic lexical fallback preserves RRF tie-breaking
+    scored_pairs = [
+        (idx, _lexical_overlap_score(query, m.content), m)
+        for idx, m in enumerate(items)
+    ]
+    for _idx, score, mem in scored_pairs:
+        mem._rerank_score = score  # type: ignore[attr-defined]
+    scored_pairs.sort(key=lambda row: (-row[1], row[0]))
+    ordered = [row[2] for row in scored_pairs]
+    return ordered[:top_k] if top_k is not None else ordered
+
+
+def score_retrieval_confidence(query: str, memories: Sequence[Memory]) -> float:
+    if not memories:
+        return 0.0
+    top = memories[0]
+    cached = getattr(top, "_rerank_score", None)
+    if isinstance(cached, (int, float)):
+        return float(cached)
+    return _lexical_overlap_score(query, top.content)
+
+
+def rewrite_query_for_crag(query: str) -> str:
+    tokens = [
+        tok
+        for tok in re.findall(r"[A-Za-z0-9_]+", query)
+        if tok.lower() not in _STOPWORDS
+    ]
+    rewritten = " ".join(tokens).strip()
+    return rewritten or query.strip()
+
+
+def budget_memories_by_tokens(
+    memories: Sequence[Memory],
+    max_tokens: int = 3500,
+) -> list[Memory]:
+    """Pack top memories within an approximate 4-chars-per-token budget."""
+    kept: list[Memory] = []
+    used_tokens = 0
+    for mem in memories:
+        est_tokens = max(1, len(mem.content) // 4)
+        if kept and used_tokens + est_tokens > max_tokens:
+            break
+        kept.append(mem)
+        used_tokens += est_tokens
+    return kept
+
+
+async def corrective_hybrid_search(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    query: str,
+    query_embedding: Sequence[float] | None,
+    *,
+    limit: int = 10,
+    memory_type: str | None = None,
+    embed_fn: Callable[[str], Awaitable[Sequence[float]]] | None = None,
+    search_fn: Callable[..., Awaitable[list[Memory]]] | None = None,
+) -> tuple[list[Memory], dict[str, Any]]:
+    """Run hybrid search + rerank, with 1-retry CRAG query rewrite on low confidence."""
+    settings = get_settings()
+    run_search = search_fn or hybrid_search
+    initial = await run_search(
+        db=db,
+        user_id=user_id,
+        query=query,
+        query_embedding=query_embedding,
+        limit=limit,
+        memory_type=memory_type,
+    )
+    confidence = score_retrieval_confidence(query, initial)
+    if initial and confidence >= settings.CRAG_MIN_CONFIDENCE:
+        return initial, {
+            "rewritten": False,
+            "rewritten_query": None,
+            "confidence": round(confidence, 4),
+            "abstained": False,
+        }
+
+    rewritten_query = rewrite_query_for_crag(query)
+    retry_embedding: Sequence[float] | None = query_embedding
+    if rewritten_query != query.strip() and embed_fn is not None:
+        try:
+            retry_embedding = await embed_fn(rewritten_query)
+        except Exception:  # noqa: BLE001
+            retry_embedding = None
+
+    retried = await run_search(
+        db=db,
+        user_id=user_id,
+        query=rewritten_query,
+        query_embedding=retry_embedding,
+        limit=limit,
+        memory_type=memory_type,
+    )
+    merged: list[Memory] = []
+    seen_ids: set[uuid.UUID] = set()
+    for mem in [*retried, *initial]:
+        if mem.id not in seen_ids:
+            seen_ids.add(mem.id)
+            merged.append(mem)
+
+    final_ranked = rerank_memories(rewritten_query, merged, top_k=limit)
+    final_confidence = score_retrieval_confidence(rewritten_query, final_ranked)
+    abstained = len(final_ranked) == 0 or final_confidence < settings.CRAG_MIN_CONFIDENCE
+    return final_ranked, {
+        "rewritten": True,
+        "rewritten_query": rewritten_query,
+        "confidence": round(final_confidence, 4),
+        "abstained": abstained,
+    }

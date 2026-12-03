@@ -29,6 +29,7 @@ from app.core.middleware import (
     RedisRateLimitMiddleware,
     RequestIDMiddleware,
 )
+from app.core.xray import register_error_xray
 from app.db.session import AsyncSessionLocal
 from app.services.agent_graph import ensure_checkpointer_setup
 
@@ -119,6 +120,9 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
         )
     )
     return JSONResponse(status_code=status_code, content=payload.model_dump())
+
+
+register_error_xray(app)
 
 
 @app.get("/health/live")

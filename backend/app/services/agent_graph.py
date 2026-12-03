@@ -17,7 +17,11 @@ from app.db.models import AgentRun, AgentTrace, Goal, OpenLoop
 from app.db.session import AsyncSessionLocal
 from app.services.embedder import EmbeddingError, embed_text
 from app.services.llm_gateway import estimate_cost_usd
-from app.services.rag import hybrid_search
+from app.services.rag import (
+    budget_memories_by_tokens,
+    corrective_hybrid_search,
+    hybrid_search,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -89,6 +93,11 @@ async def _trace(
 async def node_memory_retrieval(state: AgentState) -> dict[str, Any]:
     user_id = uuid.UUID(state["user_id"])
     prompt = state["prompt"]
+    settings = get_settings()
+
+    async def _safe_embed(text_value: str) -> list[float]:
+        return await embed_text(text_value)
+
     try:
         embedding = await embed_text(prompt)
     except EmbeddingError as exc:
@@ -98,13 +107,18 @@ async def node_memory_retrieval(state: AgentState) -> dict[str, Any]:
         )
         embedding = None
     async with AsyncSessionLocal() as db:
-        memories = await hybrid_search(
+        memories, crag_meta = await corrective_hybrid_search(
             db=db,
             user_id=user_id,
             query=prompt,
             query_embedding=embedding,
             limit=10,
+            embed_fn=_safe_embed,
+            search_fn=hybrid_search,
         )
+    memories = budget_memories_by_tokens(
+        memories, max_tokens=settings.CRAG_MAX_CONTEXT_TOKENS
+    )
     retrieved = [
         {"id": str(memory.id), "content": memory.content, "memory_type": memory.memory_type}
         for memory in memories
@@ -115,7 +129,7 @@ async def node_memory_retrieval(state: AgentState) -> dict[str, Any]:
         step_name="memory_retrieval",
         status="success",
         input_summary={"prompt": state["prompt"]},
-        output_summary={"memory_count": len(retrieved)},
+        output_summary={"memory_count": len(retrieved), **crag_meta},
     )
     return {"retrieved_memories": retrieved, "state_version": 1, "db_written": False}
 

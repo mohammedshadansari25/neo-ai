@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     DEDUP_SIMILARITY_THRESHOLD: float = 0.92
     CONFLICT_SIMILARITY_THRESHOLD: float = 0.78
     STALE_AGENT_RUN_TIMEOUT_SECONDS: int = 300
+    RERANK_ENABLED: bool = True
+    RERANK_MODEL: str = "ms-marco-MiniLM-L-12-v2"
+    CRAG_MIN_CONFIDENCE: float = 0.35
+    CRAG_MAX_CONTEXT_TOKENS: int = 3500
 
     @property
     def DEDUP_THRESHOLD(self) -> float:
