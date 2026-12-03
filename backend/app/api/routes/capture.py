@@ -18,6 +18,8 @@ from app.db.models import CapturedItem, User
 from app.db.session import get_db
 from app.schemas.capture import (
     CapturedItemResponse,
+    CaptureReviewRequest,
+    CaptureReviewResponse,
     CaptureTextRequest,
     CaptureUrlRequest,
     ExtractionStatusEnum,
@@ -238,4 +240,69 @@ async def get_capture_status(
         content_hash=item.content_hash,
         extraction_status=ExtractionStatusEnum(item.extraction_status),
         error_message=item.error_message,
+    )
+
+
+@router.post("/{item_id}/review", response_model=CaptureReviewResponse)
+async def review_captured_item(
+    item_id: uuid.UUID,
+    body: CaptureReviewRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CaptureReviewResponse:
+    item = await db.scalar(
+        select(CapturedItem)
+        .where(
+            CapturedItem.id == item_id,
+            CapturedItem.user_id == current_user.id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Capture item not found")
+    if item.extraction_status != ExtractionStatusEnum.NEEDS_REVIEW.value:
+        raise HTTPException(
+            status_code=409,
+            detail="Capture item is not awaiting review",
+        )
+
+    if not body.approved:
+        item.extraction_status = ExtractionStatusEnum.FAILED.value
+        item.error_message = "Rejected during manual review"
+        await db.commit()
+        return CaptureReviewResponse(
+            id=item.id,
+            extraction_status=ExtractionStatusEnum.FAILED,
+            celery_task_id=None,
+        )
+
+    existing_cache = item.extracted_json if isinstance(item.extracted_json, dict) else {}
+    raw_text = existing_cache.get("text") if isinstance(existing_cache.get("text"), str) else (item.raw_text or "")
+    if body.memories is not None:
+        reviewed_memories = [
+            {
+                "content": m.content,
+                "memory_type": m.memory_type,
+                "confidence": 1.0,
+            }
+            for m in body.memories
+        ]
+    else:
+        reviewed_memories = [
+            {**m, "confidence": 1.0}
+            for m in (existing_cache.get("memories") or [])
+            if isinstance(m, dict)
+        ]
+
+    item.extracted_json = {"text": raw_text, "memories": reviewed_memories}
+    item.confidence_score = 1.0
+    item.extraction_status = ExtractionStatusEnum.QUEUED.value
+    item.error_message = None
+    await db.commit()
+
+    result = extract_item_task.delay(str(item.id), str(current_user.id))
+    return CaptureReviewResponse(
+        id=item.id,
+        extraction_status=ExtractionStatusEnum.QUEUED,
+        celery_task_id=result.id,
     )

@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from redis.asyncio import Redis
@@ -37,9 +37,55 @@ def _format_error_event(
     return f"event: error\ndata: {payload.model_dump_json()}\n\n"
 
 
+def _format_sse_message(msg_id: object, fields: object) -> tuple[str | None, str]:
+    if not isinstance(msg_id, str) or "\r" in msg_id or "\n" in msg_id:
+        return None, _format_error_event(
+            "invalid_event_payload",
+            "Event identifier is invalid",
+        )
+    if not isinstance(fields, dict):
+        return msg_id, _format_error_event(
+            "invalid_event_payload",
+            "Event payload is invalid",
+        )
+    payload_str = fields.get("payload")
+    if not isinstance(payload_str, str):
+        return msg_id, _format_error_event(
+            "invalid_event_payload",
+            "Event payload is invalid",
+        )
+    try:
+        payload = json.loads(payload_str)
+    except (json.JSONDecodeError, TypeError):
+        return msg_id, _format_error_event(
+            "invalid_event_payload",
+            "Event payload is invalid",
+        )
+    if not isinstance(payload, dict):
+        return msg_id, _format_error_event(
+            "invalid_event_payload",
+            "Event payload is invalid",
+        )
+    event_type = payload.get("event", "message")
+    if (
+        not isinstance(event_type, str)
+        or not event_type.strip()
+        or "\r" in event_type
+        or "\n" in event_type
+    ):
+        return msg_id, _format_error_event(
+            "invalid_event_payload",
+            "Event type is invalid",
+        )
+    data = json.dumps(payload)
+    return msg_id, f"id: {msg_id}\nevent: {event_type}\ndata: {data}\n\n"
+
+
 @router.get("/stream")
 async def events_stream(
     current_user: User = Depends(get_current_user),
+    last_event_id: str | None = Query(default=None),
+    last_event_id_header: str | None = Header(default=None, alias="Last-Event-ID"),
 ) -> StreamingResponse:
     """
     Authenticated SSE stream scoped strictly to `current_user.id`.
@@ -49,6 +95,7 @@ async def events_stream(
     settings = get_settings()
     user_id = str(current_user.id)
     stream_key = f"neo:events:{user_id}"
+    replay_from = last_event_id_header or last_event_id
 
     async def event_generator():
         redis_client: Redis | None = None
@@ -59,6 +106,32 @@ async def events_stream(
             )
             yield ": ping\n\n"
             last_id = "$"
+
+            if (
+                isinstance(replay_from, str)
+                and replay_from.strip()
+                and "\r" not in replay_from
+                and "\n" not in replay_from
+            ):
+                replay_min = f"({replay_from.strip()}"
+                replayed = await redis_client.xrange(
+                    stream_key, min=replay_min, max="+", count=100
+                )
+                if isinstance(replayed, (list, tuple)):
+                    for message in replayed:
+                        if not isinstance(message, (list, tuple)) or len(message) != 2:
+                            yield _format_error_event(
+                                "invalid_event_payload",
+                                "Event payload is invalid",
+                            )
+                            continue
+                        msg_id, fields = message
+                        next_id, formatted = _format_sse_message(msg_id, fields)
+                        if next_id is not None:
+                            last_id = next_id
+                        yield formatted
+                    if last_id == "$":
+                        last_id = replay_from.strip()
 
             while True:
                 raw = await redis_client.xread({stream_key: last_id}, count=50, block=5000)
@@ -104,60 +177,10 @@ async def events_stream(
                             )
                             continue
                         msg_id, fields = message
-                        if (
-                            not isinstance(msg_id, str)
-                            or "\r" in msg_id
-                            or "\n" in msg_id
-                        ):
-                            yield _format_error_event(
-                                "invalid_event_payload",
-                                "Event identifier is invalid",
-                            )
-                            continue
-                        last_id = msg_id
-                        if not isinstance(fields, dict):
-                            yield _format_error_event(
-                                "invalid_event_payload",
-                                "Event payload is invalid",
-                            )
-                            continue
-                        payload_str = fields.get("payload")
-                        if not isinstance(payload_str, str):
-                            yield _format_error_event(
-                                "invalid_event_payload",
-                                "Event payload is invalid",
-                            )
-                            continue
-                        try:
-                            payload = json.loads(payload_str)
-                        except (json.JSONDecodeError, TypeError):
-                            yield _format_error_event(
-                                "invalid_event_payload",
-                                "Event payload is invalid",
-                            )
-                            continue
-
-                        if not isinstance(payload, dict):
-                            yield _format_error_event(
-                                "invalid_event_payload",
-                                "Event payload is invalid",
-                            )
-                            continue
-
-                        event_type = payload.get("event", "message")
-                        if (
-                            not isinstance(event_type, str)
-                            or not event_type.strip()
-                            or "\r" in event_type
-                            or "\n" in event_type
-                        ):
-                            yield _format_error_event(
-                                "invalid_event_payload",
-                                "Event type is invalid",
-                            )
-                            continue
-                        data = json.dumps(payload)
-                        yield f"id: {msg_id}\nevent: {event_type}\ndata: {data}\n\n"
+                        next_id, formatted = _format_sse_message(msg_id, fields)
+                        if next_id is not None:
+                            last_id = next_id
+                        yield formatted
         except asyncio.CancelledError:
             pass
         except (RedisError, RuntimeError, OSError) as exc:

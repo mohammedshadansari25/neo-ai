@@ -191,6 +191,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/capture/{item_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review Captured Item */
+        post: operations["review_captured_item_api_capture__item_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/events/stream": {
         parameters: {
             query?: never;
@@ -788,6 +805,39 @@ export interface components {
             /** File */
             file: string;
         };
+        /** CaptureReviewMemoryInput */
+        CaptureReviewMemoryInput: {
+            /** Content */
+            content: string;
+            /**
+             * Memory Type
+             * @default semantic
+             */
+            memory_type: string;
+            /**
+             * Confidence
+             * @default 1
+             */
+            confidence: number;
+        };
+        /** CaptureReviewRequest */
+        CaptureReviewRequest: {
+            /** Approved */
+            approved: boolean;
+            /** Memories */
+            memories?: components["schemas"]["CaptureReviewMemoryInput"][] | null;
+        };
+        /** CaptureReviewResponse */
+        CaptureReviewResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            extraction_status: components["schemas"]["ExtractionStatusEnum"];
+            /** Celery Task Id */
+            celery_task_id?: string | null;
+        };
         /** CaptureTextRequest */
         CaptureTextRequest: {
             /**
@@ -1057,6 +1107,19 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** MemoryProvenance */
+        MemoryProvenance: {
+            /**
+             * Source Type
+             * @default manual
+             * @enum {string}
+             */
+            source_type: "capture" | "agent" | "manual";
+            /** Source Item Id */
+            source_item_id?: string | null;
+            /** Agent Thread Id */
+            agent_thread_id?: string | null;
+        };
         /** MemoryResponse */
         MemoryResponse: {
             /**
@@ -1098,6 +1161,7 @@ export interface components {
             conflicts?: string[];
             /** Sources */
             sources?: components["schemas"]["MemorySourceResponse"][];
+            provenance?: components["schemas"]["MemoryProvenance"] | null;
         };
         /** MemorySearchRequest */
         MemorySearchRequest: {
@@ -1728,10 +1792,49 @@ export interface operations {
             };
         };
     };
-    events_stream_api_events_stream_get: {
+    review_captured_item_api_capture__item_id__review_post: {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureReviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    events_stream_api_events_stream_get: {
+        parameters: {
+            query?: {
+                last_event_id?: string | null;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1744,6 +1847,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

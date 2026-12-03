@@ -1,4 +1,4 @@
-﻿import os
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     TAVILY_API_KEY: str = "tvly-placeholder"
     DEDUP_SIMILARITY_THRESHOLD: float = 0.92
     CONFLICT_SIMILARITY_THRESHOLD: float = 0.78
+    STALE_AGENT_RUN_TIMEOUT_SECONDS: int = 300
+
+    @property
+    def DEDUP_THRESHOLD(self) -> float:
+        return self.DEDUP_SIMILARITY_THRESHOLD
+
+    @property
+    def CONFLICT_THRESHOLD(self) -> float:
+        return self.CONFLICT_SIMILARITY_THRESHOLD
 
     @model_validator(mode="after")
     def _populate_derived_defaults(self) -> "Settings":

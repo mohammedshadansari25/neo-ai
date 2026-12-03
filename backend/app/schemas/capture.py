@@ -54,11 +54,29 @@ class CapturedItemResponse(BaseModel):
     celery_task_id: str | None = None
 
 
+class CaptureReviewMemoryInput(BaseModel):
+    content: str = Field(min_length=1, max_length=100_000)
+    memory_type: str = Field(default="semantic")
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class CaptureReviewRequest(BaseModel):
+    approved: bool
+    memories: list[CaptureReviewMemoryInput] | None = None
+
+
+class CaptureReviewResponse(BaseModel):
+    id: uuid.UUID
+    extraction_status: ExtractionStatusEnum
+    celery_task_id: str | None = None
+
+
 # ---- SSE event schemas ----
 
 class SSEEventType(str, Enum):
     CAPTURE_QUEUED = "capture.queued"
     CAPTURE_STARTED = "capture.started"
+    CAPTURE_NEEDS_REVIEW = "capture.needs_review"
     CAPTURE_DONE = "capture.done"
     CAPTURE_FAILED = "capture.failed"
     MEMORY_CREATED = "memory.created"

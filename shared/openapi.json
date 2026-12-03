@@ -449,6 +449,64 @@
         }
       }
     },
+    "/api/capture/{item_id}/review": {
+      "post": {
+        "tags": [
+          "capture"
+        ],
+        "summary": "Review Captured Item",
+        "operationId": "review_captured_item_api_capture__item_id__review_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureReviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/events/stream": {
       "get": {
         "tags": [
@@ -457,6 +515,45 @@
         "summary": "Events Stream",
         "description": "Authenticated SSE stream scoped strictly to `current_user.id`.\nSupports Last-Event-ID replay via Redis Streams XRANGE.\nFrontend MUST connect using fetch() + ReadableStream, NOT native EventSource.",
         "operationId": "events_stream_api_events_stream_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "last_event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Event Id"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -465,13 +562,18 @@
                 "schema": {}
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/memories": {
@@ -2494,6 +2596,89 @@
         ],
         "title": "Body_capture_file_api_capture_file_post"
       },
+      "CaptureReviewMemoryInput": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "memory_type": {
+            "type": "string",
+            "title": "Memory Type",
+            "default": "semantic"
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "default": 1.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "CaptureReviewMemoryInput"
+      },
+      "CaptureReviewRequest": {
+        "properties": {
+          "approved": {
+            "type": "boolean",
+            "title": "Approved"
+          },
+          "memories": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CaptureReviewMemoryInput"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "approved"
+        ],
+        "title": "CaptureReviewRequest"
+      },
+      "CaptureReviewResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "extraction_status": {
+            "$ref": "#/components/schemas/ExtractionStatusEnum"
+          },
+          "celery_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Celery Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "extraction_status"
+        ],
+        "title": "CaptureReviewResponse"
+      },
       "CaptureTextRequest": {
         "properties": {
           "text": {
@@ -3191,6 +3376,45 @@
         ],
         "title": "MemoryCreateRequest"
       },
+      "MemoryProvenance": {
+        "properties": {
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "capture",
+              "agent",
+              "manual"
+            ],
+            "title": "Source Type",
+            "default": "manual"
+          },
+          "source_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Item Id"
+          },
+          "agent_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Thread Id"
+          }
+        },
+        "type": "object",
+        "title": "MemoryProvenance"
+      },
       "MemoryResponse": {
         "properties": {
           "id": {
@@ -3278,6 +3502,16 @@
             },
             "type": "array",
             "title": "Sources"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

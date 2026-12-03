@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import math
 import uuid
@@ -9,7 +11,7 @@ import trafilatura
 from celery import Task
 from openai import OpenAI
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -72,6 +74,44 @@ def _extract_url_content(raw_uri: str | None) -> str:
     return ""
 
 
+def _ocr_page_image(png_bytes: bytes, page_num: int, width: int, height: int) -> str:
+    settings = get_settings()
+    placeholder = f"[scanned_page:{page_num}:{width}x{height}]"
+    if not settings.OPENAI_API_KEY or settings.OPENAI_API_KEY.startswith("sk-placeholder"):
+        return placeholder
+
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    try:
+        _extraction_llm_breaker.allow_request()
+        client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        response = client.chat.completions.create(
+            model=settings.VISION_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Extract all readable text from this scanned document page verbatim.",
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/png;base64,{b64}"},
+                        },
+                    ],
+                }
+            ],
+        )
+        _extraction_llm_breaker.record_success()
+        ocr_text = (response.choices[0].message.content or "").strip()
+        return ocr_text or placeholder
+    except CircuitBreakerOpenError:
+        return placeholder
+    except Exception:  # noqa: BLE001
+        _extraction_llm_breaker.record_failure()
+        return placeholder
+
+
 def _extract_pdf_content(storage_path: str, max_pages: int) -> str:
     doc = pymupdf.open(storage_path)
     pages = []
@@ -82,9 +122,12 @@ def _extract_pdf_content(storage_path: str, max_pages: int) -> str:
         if len(page_text) >= 50:
             pages.append(page_text)
         else:
-            # Scanned page: render at 150 DPI and encode dimensions as placeholder
+            # Scanned page: render at 150 DPI via Pillow and run Vision OCR fallback
             pix = page.get_pixmap(dpi=150)
-            pages.append(f"[scanned_page:{idx+1}:{pix.width}x{pix.height}]")
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            pages.append(_ocr_page_image(buf.getvalue(), idx + 1, pix.width, pix.height))
     return "\n\n".join(pages)
 
 
@@ -133,7 +176,28 @@ def _extract_structured_memories(extracted_text: str) -> list[ExtractedMemory]:
             _extraction_llm_breaker.record_success()
             content = response.choices[0].message.content
             if content:
-                envelope = ExtractedMemoryEnvelope.model_validate(json.loads(content))
+                try:
+                    envelope = ExtractedMemoryEnvelope.model_validate(json.loads(content))
+                except (ValidationError, json.JSONDecodeError) as val_exc:
+                    # 1-shot Pydantic validation self-repair
+                    repair_resp = client.chat.completions.create(
+                        model=settings.PRIMARY_LLM_MODEL,
+                        response_format={"type": "json_object"},
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": (
+                                    "Fix the JSON to match {\"memories\": [{\"content\": str, "
+                                    "\"memory_type\": \"semantic\"|\"episodic\"|\"procedural\", "
+                                    "\"confidence\": float}]}. Error: "
+                                    f"{val_exc!s:.300}"
+                                ),
+                            },
+                            {"role": "user", "content": content[:20_000]},
+                        ],
+                    )
+                    repaired_raw = repair_resp.choices[0].message.content or "{}"
+                    envelope = ExtractedMemoryEnvelope.model_validate(json.loads(repaired_raw))
                 if envelope.memories:
                     return envelope.memories
         except CircuitBreakerOpenError:
@@ -450,6 +514,30 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
                 extraction_cache
             )
 
+        min_confidence = min((m.confidence for m in extracted_memories), default=0.8)
+        if min_confidence < 0.75:
+            with SyncSessionLocal.begin() as session:
+                item = session.scalar(
+                    select(CapturedItem)
+                    .where(
+                        CapturedItem.id == item_uuid,
+                        CapturedItem.user_id == user_uuid,
+                    )
+                    .with_for_update()
+                )
+                if item is None:
+                    return {"status": "not_found", "item_id": item_id}
+                item.extraction_status = "needs_review"
+                item.confidence_score = min_confidence
+                item.raw_text = extracted_text
+                item.error_message = None
+            _publish("capture.needs_review", confidence_score=min_confidence)
+            return {
+                "status": "needs_review",
+                "item_id": item_id,
+                "memories_created": "0",
+            }
+
         with SyncSessionLocal.begin() as session:
             item = session.scalar(
                 select(CapturedItem)
@@ -476,6 +564,7 @@ def extract_item_task(self: Task, item_id: str, user_id: str) -> dict[str, str]:
                 _publish,
             )
             item.extraction_status = "completed"
+            item.confidence_score = min_confidence
             item.raw_text = extracted_text
             item.error_message = None
 
