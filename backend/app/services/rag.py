@@ -217,7 +217,7 @@ async def hybrid_search(
             """
         )
         try:
-            await db.execute(text("SET LOCAL hnsw.iterative_scan = 'relaxed_order'"))
+            await db.execute(text("SET LOCAL hnsw.iterative_scan = 'strict_order'"))
             vector_rows = (await db.execute(vector_sql, vector_params)).mappings().all()
             vector_ids = [row["id"] for row in vector_rows]
         except SQLAlchemyError as exc:

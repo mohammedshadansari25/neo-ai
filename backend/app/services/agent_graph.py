@@ -4,6 +4,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -15,6 +16,7 @@ from app.config import get_settings
 from app.db.models import AgentRun, AgentTrace, Goal, OpenLoop
 from app.db.session import AsyncSessionLocal
 from app.services.embedder import EmbeddingError, embed_text
+from app.services.llm_gateway import estimate_cost_usd
 from app.services.rag import hybrid_search
 
 _logger = logging.getLogger(__name__)
@@ -54,7 +56,15 @@ async def _trace(
     input_summary: dict[str, Any] | None = None,
     output_summary: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
+    model_used: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
+    cost_usd: float | None = None,
+    latency_ms: int | None = None,
 ) -> None:
+    computed_cost = cost_usd
+    if computed_cost is None and model_used is not None:
+        computed_cost = estimate_cost_usd(model_used, tokens_in, tokens_out)
     async with AsyncSessionLocal() as db:
         db.add(
             AgentTrace(
@@ -65,6 +75,11 @@ async def _trace(
                 idempotency_key=idempotency_key,
                 input_summary=input_summary,
                 output_summary=output_summary,
+                model_used=model_used,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                cost_usd=computed_cost,
+                latency_ms=latency_ms,
                 status=status,
             )
         )
@@ -416,6 +431,48 @@ async def ensure_checkpointer_setup() -> None:
         _postgres_connection_string()
     ) as checkpointer:
         await checkpointer.setup()
+
+
+async def reap_stale_agent_runs(
+    db: Any,
+    *,
+    timeout_seconds: int | None = None,
+    user_id: uuid.UUID | None = None,
+) -> int:
+    """Mark stalled 'running'/'resuming' AgentRun rows past timeout as 'failed'."""
+    settings = get_settings()
+    timeout = (
+        settings.STALE_AGENT_RUN_TIMEOUT_SECONDS
+        if timeout_seconds is None
+        else max(1, timeout_seconds)
+    )
+    cutoff = datetime.now(UTC) - timedelta(seconds=timeout)
+    stmt = select(AgentRun).where(
+        AgentRun.status.in_(["running", "resuming"]),
+        AgentRun.updated_at < cutoff,
+    )
+    if user_id is not None:
+        stmt = stmt.where(AgentRun.user_id == user_id)
+    stmt = stmt.with_for_update(skip_locked=True)
+
+    stale_runs = list((await db.execute(stmt)).scalars().all())
+    for run in stale_runs:
+        run.status = "failed"
+        run.error_message = f"Stale run reaped after {timeout}s timeout"
+        db.add(
+            AgentTrace(
+                user_id=run.user_id,
+                thread_id=run.thread_id,
+                workflow_name=run.workflow_name,
+                step_name="stale_run_reaper",
+                input_summary={"timeout_seconds": timeout},
+                output_summary={"reaped": True},
+                status="failed",
+            )
+        )
+    if stale_runs:
+        await db.commit()
+    return len(stale_runs)
 
 
 async def run_agent_thread(initial_state: dict[str, Any], thread_id: str):

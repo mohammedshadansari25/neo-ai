@@ -10,8 +10,21 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import get_settings
+from app.core.circuit_breaker import CircuitBreaker
 
 T = TypeVar("T", bound=BaseModel)
+
+_LLM_BREAKERS: dict[str, CircuitBreaker] = {}
+
+
+def get_llm_breaker(model_name: str) -> CircuitBreaker:
+    if model_name not in _LLM_BREAKERS:
+        _LLM_BREAKERS[model_name] = CircuitBreaker(
+            name=f"llm:{model_name}",
+            failure_threshold=5,
+            reset_timeout_seconds=30.0,
+        )
+    return _LLM_BREAKERS[model_name]
 
 _SECRET_PATTERN = re.compile(
     r"(sk-[A-Za-z0-9_\-]{8,}|tvly-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{8,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*)"
@@ -122,15 +135,22 @@ async def call_structured_llm(
             # Deterministic offline fallback when API key is placeholder
             raise ValueError("OPENAI_API_KEY is placeholder")
 
+        breaker = get_llm_breaker(chosen_model)
+        breaker.allow_request()
         client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY, timeout=30.0)
-        resp = await client.beta.chat.completions.parse(
-            model=chosen_model,
-            messages=[{"role": "user", "content": prompt}],
-            response_format=response_model,
-        )
-        parsed = resp.choices[0].message.parsed
-        if parsed is None:
-            raise ValueError("Model returned empty parsed payload")
+        try:
+            resp = await client.beta.chat.completions.parse(
+                model=chosen_model,
+                messages=[{"role": "user", "content": prompt}],
+                response_format=response_model,
+            )
+            parsed = resp.choices[0].message.parsed
+            if parsed is None:
+                raise ValueError("Model returned empty parsed payload")
+        except Exception:
+            breaker.record_failure()
+            raise
+        breaker.record_success()
 
         if resp.usage is not None:
             tokens_in = resp.usage.prompt_tokens

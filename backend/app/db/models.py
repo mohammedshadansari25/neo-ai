@@ -214,6 +214,8 @@ class MemorySource(Base):
         UniqueConstraint("memory_id", "item_id", "page_number", "chunk_index", name="uq_memsrc_tuple"),
         Index("idx_memsrc_memory", "memory_id"),
         Index("idx_memsrc_item", "item_id"),
+        Index("idx_memsrc_user_memory", "user_id", "memory_id"),
+        Index("idx_memsrc_user_item", "user_id", "item_id"),
     )
 
 
@@ -252,6 +254,8 @@ class MemoryLink(Base):
         ),
         Index("idx_memlink_src", "source_memory_id"),
         Index("idx_memlink_tgt", "target_memory_id"),
+        Index("idx_memlink_user_src", "user_id", "source_memory_id"),
+        Index("idx_memlink_user_tgt", "user_id", "target_memory_id"),
     )
 
 

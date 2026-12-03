@@ -5,6 +5,13 @@ from typing import Any
 from openai import AsyncOpenAI, OpenAI
 
 from app.config import get_settings
+from app.core.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
+
+embedding_breaker = CircuitBreaker(
+    name="openai-embeddings",
+    failure_threshold=5,
+    reset_timeout_seconds=30.0,
+)
 
 
 class EmbeddingError(RuntimeError):
@@ -56,36 +63,54 @@ class Embedder:
     async def embed_text(self, text: str) -> list[float]:
         if not text.strip():
             raise EmbeddingError("Embedding input must not be empty")
-        response = await self._client.embeddings.create(
-            model=self.model,
-            input=text,
-            dimensions=self.dimensions,
-        )
-        item = _embedding_items(response, 1)[0]
-        return _validated_embedding(_embedding_values(item), self.dimensions)
+        try:
+            embedding_breaker.allow_request()
+            response = await self._client.embeddings.create(
+                model=self.model,
+                input=text,
+                dimensions=self.dimensions,
+            )
+            item = _embedding_items(response, 1)[0]
+            result = _validated_embedding(_embedding_values(item), self.dimensions)
+        except CircuitBreakerOpenError as exc:
+            raise EmbeddingError(str(exc)) from exc
+        except Exception:
+            embedding_breaker.record_failure()
+            raise
+        embedding_breaker.record_success()
+        return result
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
         if any(not text.strip() for text in texts):
             raise EmbeddingError("Embedding input must not be empty")
-        response = await self._client.embeddings.create(
-            model=self.model,
-            input=texts,
-            dimensions=self.dimensions,
-        )
-        items = _embedding_items(response, len(texts))
         try:
-            ordered = sorted(items, key=lambda item: item.index)
-            indexes = [item.index for item in ordered]
-        except (AttributeError, TypeError) as exc:
-            raise EmbeddingError("Embedding provider response has invalid indexes") from exc
-        if indexes != list(range(len(texts))):
-            raise EmbeddingError("Embedding provider returned invalid vector indexes")
-        return [
-            _validated_embedding(_embedding_values(item), self.dimensions)
-            for item in ordered
-        ]
+            embedding_breaker.allow_request()
+            response = await self._client.embeddings.create(
+                model=self.model,
+                input=texts,
+                dimensions=self.dimensions,
+            )
+            items = _embedding_items(response, len(texts))
+            try:
+                ordered = sorted(items, key=lambda item: item.index)
+                indexes = [item.index for item in ordered]
+            except (AttributeError, TypeError) as exc:
+                raise EmbeddingError("Embedding provider response has invalid indexes") from exc
+            if indexes != list(range(len(texts))):
+                raise EmbeddingError("Embedding provider returned invalid vector indexes")
+            result = [
+                _validated_embedding(_embedding_values(item), self.dimensions)
+                for item in ordered
+            ]
+        except CircuitBreakerOpenError as exc:
+            raise EmbeddingError(str(exc)) from exc
+        except Exception:
+            embedding_breaker.record_failure()
+            raise
+        embedding_breaker.record_success()
+        return result
 
     async def embed(self, text: str) -> list[float]:
         return await self.embed_text(text)
@@ -107,13 +132,22 @@ class SyncEmbedder:
     def embed_text(self, text: str) -> list[float]:
         if not text.strip():
             raise EmbeddingError("Embedding input must not be empty")
-        response = self._client.embeddings.create(
-            model=self.model,
-            input=text,
-            dimensions=self.dimensions,
-        )
-        item = _embedding_items(response, 1)[0]
-        return _validated_embedding(_embedding_values(item), self.dimensions)
+        try:
+            embedding_breaker.allow_request()
+            response = self._client.embeddings.create(
+                model=self.model,
+                input=text,
+                dimensions=self.dimensions,
+            )
+            item = _embedding_items(response, 1)[0]
+            result = _validated_embedding(_embedding_values(item), self.dimensions)
+        except CircuitBreakerOpenError as exc:
+            raise EmbeddingError(str(exc)) from exc
+        except Exception:
+            embedding_breaker.record_failure()
+            raise
+        embedding_breaker.record_success()
+        return result
 
 
 _embedder: Embedder | None = None
