@@ -44,6 +44,7 @@ services:
     env_file: .env
     volumes:
       - ./backend:/app
+      - ./evals:/app/evals
       - neo_uploads:/app/data/uploads
     ports:
       - "8000:8000"
@@ -69,6 +70,7 @@ services:
     env_file: .env
     volumes:
       - ./backend:/app
+      - ./evals:/app/evals
       - neo_uploads:/app/data/uploads
     depends_on:
       postgres:
