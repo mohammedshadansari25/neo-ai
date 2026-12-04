@@ -3,6 +3,7 @@ import { Check, CircleDot, Plus, Trash2 } from "lucide-react";
 import {
   apiClient,
   errorMessage,
+  type DashboardBriefingResponse,
   type GoalResponse,
   type GoalStatus,
   type OpenLoopResponse,
@@ -16,6 +17,7 @@ const LOOP_TYPES = ["deadline", "unfinished_task", "opportunity", "knowledge_gap
 export function WorkspacePage() {
   const [goals, setGoals] = useState<GoalResponse[]>([]);
   const [loops, setLoops] = useState<OpenLoopResponse[]>([]);
+  const [briefing, setBriefing] = useState<DashboardBriefingResponse | null>(null);
   const [goalFilter, setGoalFilter] = useState("");
   const [loopFilter, setLoopFilter] = useState("");
   const [goalTitle, setGoalTitle] = useState("");
@@ -32,12 +34,14 @@ export function WorkspacePage() {
   async function loadData(nextGoalFilter = goalFilter, nextLoopFilter = loopFilter) {
     setError(null);
     try {
-      const [nextGoals, nextLoops] = await Promise.all([
+      const [nextGoals, nextLoops, nextBriefing] = await Promise.all([
         apiClient.listGoals((nextGoalFilter || undefined) as GoalStatus | undefined),
         apiClient.listOpenLoops((nextLoopFilter || undefined) as OpenLoopStatus | undefined),
+        apiClient.getDashboardBriefing(),
       ]);
       setGoals(nextGoals);
       setLoops(nextLoops);
+      setBriefing(nextBriefing);
     } catch (reason) {
       setError(errorMessage(reason));
     }
@@ -157,8 +161,87 @@ export function WorkspacePage() {
     await loadData(goalFilter, status);
   }
 
+  const upcomingDeadlines = briefing?.upcoming_deadlines ?? [];
+  const stalledGoals = briefing?.stalled_goals ?? [];
+  const recentTriggers = briefing?.recent_triggers ?? [];
+
   return (
     <div className="page-stack">
+      <section className="neo-card page-panel">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">PROACTIVE BRIEFING</p>
+            <h2>Command Center Snapshot</h2>
+          </div>
+          {briefing && (
+            <span className="tag">
+              {briefing.counts.active_memories} memories · {briefing.counts.active_goals} active goals · {briefing.counts.open_loops} open loops
+            </span>
+          )}
+        </div>
+        {briefing ? (
+          <div className="workspace-grid">
+            <div className="neo-card form-card">
+              <h3>Upcoming Deadlines (&le; 48h) ({briefing.counts.upcoming_deadlines})</h3>
+              {upcomingDeadlines.length === 0 ? (
+                <p className="empty-state">No deadlines due in the next 48 hours.</p>
+              ) : (
+                <ul className="record-list">
+                  {upcomingDeadlines.map((item) => (
+                    <li className="record-card" key={item.id}>
+                      <div className="record-heading">
+                        <strong>{item.title}</strong>
+                        <span className="tag">{item.status}</span>
+                      </div>
+                      {item.due_at && (
+                        <span className="muted">Due {new Date(item.due_at).toLocaleString()}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="neo-card form-card">
+              <h3>Stalled Goals (&ge; 72h) ({briefing.counts.stalled_goals})</h3>
+              {stalledGoals.length === 0 ? (
+                <p className="empty-state">No stalled goals detected.</p>
+              ) : (
+                <ul className="record-list">
+                  {stalledGoals.map((goal) => (
+                    <li className="record-card" key={goal.id}>
+                      <div className="record-heading">
+                        <strong>{goal.title}</strong>
+                        <span className="tag">{goal.progress_pct}%</span>
+                      </div>
+                      <span className="muted">Last updated {new Date(goal.updated_at).toLocaleString()}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="neo-card form-card">
+              <h3>Recent Proactive Triggers</h3>
+              {recentTriggers.length === 0 ? (
+                <p className="empty-state">No recent open-loop triggers.</p>
+              ) : (
+                <ul className="record-list">
+                  {recentTriggers.slice(0, 5).map((trig) => (
+                    <li className="record-card" key={trig.id}>
+                      <div className="record-heading">
+                        <strong>{trig.title}</strong>
+                        <span className="tag">{trig.loop_type.replace("_", " ")}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="empty-state">Loading proactive briefing...</p>
+        )}
+      </section>
+
       <section className="neo-card page-panel">
         <div className="section-heading">
           <div>
@@ -262,6 +345,7 @@ function GoalCard({
 }) {
   const [status, setStatus] = useState<GoalStatus>(goal.status);
   const [progress, setProgress] = useState(goal.progress_pct);
+
   return (
     <article className="record-card">
       <div className="record-heading"><h3>{goal.title}</h3><span className="tag">{goal.status}</span></div>
@@ -294,6 +378,7 @@ function LoopCard({
   onDelete: (id: string) => Promise<void>;
 }) {
   const [status, setStatus] = useState<OpenLoopStatus>(loop.status);
+
   return (
     <article className="record-card">
       <div className="record-heading"><h3>{loop.title}</h3><span className="tag">{loop.loop_type.replace("_", " ")}</span></div>

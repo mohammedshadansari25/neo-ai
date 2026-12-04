@@ -9,14 +9,24 @@ export type AgentActionRequest = components["schemas"]["AgentActionRequest"];
 export type AgentResumeRequest = components["schemas"]["AgentResumeRequest"];
 export type AgentRunResponse = components["schemas"]["AgentRunResponse"];
 export type AgentRunResult = components["schemas"]["AgentRunResult"];
+export type AgentRunTraceResponse = components["schemas"]["AgentRunTraceResponse"];
 export type AgentStartRequest = components["schemas"]["AgentStartRequest"];
+export type AgentTraceResponse = components["schemas"]["AgentTraceResponse"];
+export type BriefingCounts = components["schemas"]["BriefingCounts"];
+export type BriefingDeadlineItem = components["schemas"]["BriefingDeadlineItem"];
+export type BriefingGoalItem = components["schemas"]["BriefingGoalItem"];
 export type CapturedItemResponse = components["schemas"]["CapturedItemResponse"];
+export type CaptureReviewMemoryInput = components["schemas"]["CaptureReviewMemoryInput"];
+export type CaptureReviewRequest = components["schemas"]["CaptureReviewRequest"];
+export type CaptureReviewResponse = components["schemas"]["CaptureReviewResponse"];
 export type CaptureTextRequest = components["schemas"]["CaptureTextRequest"];
 export type CaptureUrlRequest = components["schemas"]["CaptureUrlRequest"];
+export type DashboardBriefingResponse = components["schemas"]["DashboardBriefingResponse"];
 export type GoalCreateRequest = components["schemas"]["GoalCreateRequest"];
 export type GoalResponse = components["schemas"]["GoalResponse"];
 export type GoalStatus = components["schemas"]["GoalStatus"];
 export type GoalUpdateRequest = components["schemas"]["GoalUpdateRequest"];
+export type MemoryProvenance = components["schemas"]["MemoryProvenance"];
 export type MemoryResponse = components["schemas"]["MemoryResponse"];
 export type MemorySearchRequest = components["schemas"]["MemorySearchRequest"];
 export type MemorySearchResponse = components["schemas"]["MemorySearchResponse"];
@@ -25,6 +35,7 @@ export type OpenLoopResponse = components["schemas"]["OpenLoopResponse"];
 export type OpenLoopStatus = components["schemas"]["OpenLoopStatus"];
 export type OpenLoopUpdateRequest = components["schemas"]["OpenLoopUpdateRequest"];
 export type SupersedeMemoryResponse = components["schemas"]["SupersedeMemoryResponse"];
+export type TraceSummaryResponse = components["schemas"]["TraceSummaryResponse"];
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -283,6 +294,21 @@ export const apiClient = {
     body.append("file", file);
     return apiFetch<CapturedItemResponse>("/api/capture/file", { method: "POST", body });
   },
+  getCaptureStatus: (itemId: string) =>
+    apiFetch<CapturedItemResponse>(`/api/capture/${encodeURIComponent(itemId)}`),
+  reviewCapture: (itemId: string, body: CaptureReviewRequest) =>
+    apiFetch<CaptureReviewResponse>(`/api/capture/${encodeURIComponent(itemId)}/review`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getDashboardBriefing: () =>
+    apiFetch<DashboardBriefingResponse>("/api/dashboard/briefing"),
+  getTraceSummary: () =>
+    apiFetch<TraceSummaryResponse>("/api/traces/summary"),
+  listTraceRuns: (limit = 50) =>
+    apiFetch<AgentRunTraceResponse[]>(`/api/traces/runs?limit=${limit}`),
+  listThreadTraces: (threadId: string) =>
+    apiFetch<AgentTraceResponse[]>(`/api/traces/threads/${encodeURIComponent(threadId)}`),
   listMemories: () => apiFetch<MemoryResponse[]>("/api/memories"),
   searchMemories: (body: MemorySearchRequest) =>
     apiFetch<MemorySearchResponse>("/api/memories/search", {

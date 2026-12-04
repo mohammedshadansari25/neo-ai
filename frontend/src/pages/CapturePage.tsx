@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Activity, FileUp, Link2, Send } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Activity, Check, FileUp, Link2, Send, X } from "lucide-react";
 import {
   apiClient,
   errorMessage,
@@ -21,9 +21,44 @@ export function CapturePage() {
   const [title, setTitle] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [captured, setCaptured] = useState<CapturedItemResponse | null>(null);
+  const [reviewQueue, setReviewQueue] = useState<CapturedItemResponse[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { events, status, error: streamError } = useEventStream();
+
+  useEffect(() => {
+    const latest = events[events.length - 1];
+    if (!latest || typeof latest.data !== "object" || latest.data === null) return;
+    const payload = latest.data as Record<string, unknown>;
+    const itemId = typeof payload.item_id === "string" ? payload.item_id : null;
+    if (!itemId) return;
+
+    if (latest.event === "capture.needs_review") {
+      void apiClient
+        .getCaptureStatus(itemId)
+        .then((item) => {
+          setReviewQueue((prev) =>
+            prev.some((existing) => existing.id === item.id) ? prev : [item, ...prev],
+          );
+        })
+        .catch(() => undefined);
+    } else if (latest.event === "capture.done" || latest.event === "capture.failed") {
+      setReviewQueue((prev) => prev.filter((item) => item.id !== itemId));
+    }
+  }, [events]);
+
+  async function handleReview(itemId: string, approved: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiClient.reviewCapture(itemId, { approved });
+      setReviewQueue((prev) => prev.filter((item) => item.id !== itemId));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -44,6 +79,11 @@ export function CapturePage() {
         return;
       }
       setCaptured(result);
+      if (result.extraction_status === "needs_review") {
+        setReviewQueue((prev) =>
+          prev.some((item) => item.id === result.id) ? prev : [result, ...prev],
+        );
+      }
       setText("");
       setUrl("");
       setTitle("");
@@ -152,6 +192,46 @@ export function CapturePage() {
           </div>
         </form>
       </section>
+
+      {reviewQueue.length > 0 && (
+        <section className="neo-card page-panel">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">REVIEW QUEUE</p>
+              <h2>Low-confidence extractions (&lt; 0.75)</h2>
+            </div>
+            <span className="tag">{reviewQueue.length} pending</span>
+          </div>
+          <div className="record-list">
+            {reviewQueue.map((item) => (
+              <article className="record-card" key={item.id}>
+                <div className="record-heading">
+                  <strong>{item.title ?? item.id}</strong>
+                  <span className="tag">{item.extraction_status}</span>
+                </div>
+                <div className="inline-fields">
+                  <button
+                    type="button"
+                    className="neo-btn-primary"
+                    disabled={busy}
+                    onClick={() => void handleReview(item.id, true)}
+                  >
+                    <Check size={15} /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    className="neo-btn-ghost"
+                    disabled={busy}
+                    onClick={() => void handleReview(item.id, false)}
+                  >
+                    <X size={15} /> Reject
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="neo-card page-panel">
         <div className="section-heading">
