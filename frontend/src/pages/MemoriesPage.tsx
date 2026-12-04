@@ -111,7 +111,12 @@ export function MemoriesPage() {
             ) : visibleMemories.map((memory) => (
               <article className="record-card" key={memory.id}>
                 <div className="record-heading">
-                  <span className="tag">{memory.memory_type}</span>
+                  <div className="inline-fields">
+                    <span className="tag">{memory.memory_type}</span>
+                    {memory.provenance && (
+                      <span className="tag">{memory.provenance.source_type}</span>
+                    )}
+                  </div>
                   {memory.rrf_score != null && <span className="mono muted">score {memory.rrf_score.toFixed(3)}</span>}
                 </div>
                 <p className="record-content">{memory.content}</p>
@@ -135,6 +140,15 @@ export function MemoriesPage() {
                 <p className="record-content">{selected.content}</p>
                 <dl className="metadata-list">
                   <div><dt>Confidence</dt><dd>{selected.confidence.toFixed(2)}</dd></div>
+                  {selected.provenance && (
+                    <div><dt>Origin</dt><dd><span className="tag">{selected.provenance.source_type}</span></dd></div>
+                  )}
+                  {selected.provenance?.source_item_id && (
+                    <div><dt>Source item</dt><dd className="mono">{selected.provenance.source_item_id}</dd></div>
+                  )}
+                  {selected.provenance?.agent_thread_id && (
+                    <div><dt>Agent thread</dt><dd className="mono">{selected.provenance.agent_thread_id}</dd></div>
+                  )}
                   <div><dt>Valid from</dt><dd>{new Date(selected.valid_from).toLocaleString()}</dd></div>
                   <div><dt>Created</dt><dd>{new Date(selected.created_at).toLocaleString()}</dd></div>
                   {selected.superseded_by && <div><dt>Superseded by</dt><dd className="mono">{selected.superseded_by}</dd></div>}
@@ -149,7 +163,13 @@ export function MemoriesPage() {
                   <div className="detail-block">
                     <h3>Sources</h3>
                     {selected.sources.map((source) => (
-                      <p key={source.id}>{source.excerpt ?? `Source item ${source.item_id}`}</p>
+                      <p key={source.id}>
+                        <span className="mono muted">
+                          {source.page_number != null ? `p.${source.page_number} ` : ""}
+                          {source.chunk_index != null ? `chunk #${source.chunk_index} · ` : ""}
+                        </span>
+                        {source.excerpt ?? `Source item ${source.item_id}`}
+                      </p>
                     ))}
                   </div>
                 )}

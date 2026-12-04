@@ -1,55 +1,22 @@
 import { useEffect, useState } from "react";
 import { Activity, RefreshCw } from "lucide-react";
-import { apiFetch, errorMessage } from "../api/client";
-
-interface AgentRunRow {
-  id: string;
-  thread_id: string;
-  workflow_name: string;
-  goal_id?: string | null;
-  status: string;
-  state_version: number;
-  current_node?: string | null;
-  pending_approval_payload?: Record<string, unknown> | null;
-  error_message?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface AgentTraceRow {
-  id: string;
-  thread_id?: string | null;
-  event_seq: number;
-  workflow_name: string;
-  step_name: string;
-  idempotency_key?: string | null;
-  input_summary?: Record<string, unknown> | null;
-  output_summary?: Record<string, unknown> | null;
-  model_used?: string | null;
-  tokens_in?: number | null;
-  tokens_out?: number | null;
-  cost_usd?: number | null;
-  latency_ms?: number | null;
-  status: string;
-  created_at: string;
-}
-
-interface TraceSummary {
-  memories: number;
-  active_goals: number;
-  open_loops: number;
-  agent_runs: number;
-}
+import {
+  apiClient,
+  errorMessage,
+  type AgentRunTraceResponse,
+  type AgentTraceResponse,
+  type TraceSummaryResponse,
+} from "../api/client";
 
 function formatJson(value: Record<string, unknown> | null | undefined): string {
   return JSON.stringify(value, null, 2) ?? "";
 }
 
 export function TracesPage() {
-  const [summary, setSummary] = useState<TraceSummary | null>(null);
-  const [runs, setRuns] = useState<AgentRunRow[]>([]);
+  const [summary, setSummary] = useState<TraceSummaryResponse | null>(null);
+  const [runs, setRuns] = useState<AgentRunTraceResponse[]>([]);
   const [selectedThread, setSelectedThread] = useState("");
-  const [traces, setTraces] = useState<AgentTraceRow[]>([]);
+  const [traces, setTraces] = useState<AgentTraceResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [tracesLoading, setTracesLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,8 +26,8 @@ export function TracesPage() {
     setError(null);
     try {
       const [nextSummary, nextRuns] = await Promise.all([
-        apiFetch<TraceSummary>("/api/traces/summary"),
-        apiFetch<AgentRunRow[]>("/api/traces/runs?limit=50"),
+        apiClient.getTraceSummary(),
+        apiClient.listTraceRuns(50),
       ]);
       setSummary(nextSummary);
       setRuns(nextRuns);
@@ -90,9 +57,8 @@ export function TracesPage() {
     setTracesLoading(true);
     setTraces([]);
     setError(null);
-    apiFetch<AgentTraceRow[]>(
-      `/api/traces/threads/${encodeURIComponent(selectedThread)}`,
-    )
+    apiClient
+      .listThreadTraces(selectedThread)
       .then((response) => {
         if (active) setTraces(response);
       })
@@ -204,6 +170,19 @@ export function TracesPage() {
                 )}
                 {trace.cost_usd != null && <span>${trace.cost_usd.toFixed(4)}</span>}
                 {trace.latency_ms != null && <span>{trace.latency_ms} ms</span>}
+                {trace.output_summary && typeof trace.output_summary.rewritten === "boolean" && (
+                  <span className="tag">
+                    CRAG: {trace.output_summary.rewritten ? "rewritten" : "direct"}
+                  </span>
+                )}
+                {trace.output_summary && typeof trace.output_summary.confidence === "number" && (
+                  <span className="tag">
+                    conf {trace.output_summary.confidence.toFixed(2)}
+                  </span>
+                )}
+                {trace.output_summary && trace.output_summary.abstained === true && (
+                  <span className="tag">abstained</span>
+                )}
               </div>
               {(trace.input_summary || trace.output_summary) && (
                 <details className="trace-payload">
